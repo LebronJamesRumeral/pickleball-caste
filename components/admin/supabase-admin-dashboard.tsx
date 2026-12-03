@@ -4,9 +4,11 @@ import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import { ArrowDownToLine, CalendarDays, Check, Clock3, LogOut, Search, ShieldCheck, Tag, Users, X } from 'lucide-react'
+import { PaymentReviewQueue, type PaymentReviewItem } from '@/components/admin/payment-review-queue'
+import { PickleballLoader } from '@/components/ui/pickleball-loader'
 import { getSupabaseClient } from '@/lib/supabase'
 
-type BookingStatus = 'pending' | 'approved' | 'declined' | 'cancelled'
+type BookingStatus = 'pending' | 'approved' | 'declined' | 'cancelled' | 'expired'
 type BookingRow = {
   id: string
   customer_name: string
@@ -21,8 +23,14 @@ type BookingRow = {
   service_id: string
   service_name: string
   price: number
+  quoted_amount: number
+  payment_id: string | null
+  payment_status: 'proof_submitted' | 'verified' | 'rejected' | null
+  proof_path: string | null
 }
 type ServiceRow = { id: string; name: string; price: number }
+type PaymentRow = { id: string; booking_id: string; status: BookingRow['payment_status'] }
+type ProofRow = { payment_id: string; storage_path: string }
 type Action = { booking: BookingRow; mode: 'approve' | 'decline' | 'cancel' | 'reschedule' }
 
 const todayKey = () => {
@@ -56,33 +64,45 @@ export function SupabaseAdminDashboard() {
   const [rescheduleCourt, setRescheduleCourt] = useState(1)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [savingPaymentId, setSavingPaymentId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
   const loadBookings = useCallback(async () => {
     if (!supabase) return
-    const [bookingResult, serviceResult] = await Promise.all([
-      supabase.from('bookings').select('id,customer_name,customer_email,customer_phone,booking_date,start_time,end_time,status,notes,court_number,service_id').order('booking_date', { ascending: false }).order('start_time'),
+    const [bookingResult, serviceResult, paymentResult, proofResult] = await Promise.all([
+      supabase.from('bookings').select('id,customer_name,customer_email,customer_phone,booking_date,start_time,end_time,status,cancellation_reason,notes,court_number,service_id,quoted_amount').order('booking_date', { ascending: false }).order('start_time'),
       supabase.from('services').select('id,name,price'),
+      supabase.from('booking_payments').select('id,booking_id,status'),
+      supabase.from('booking_payment_proofs').select('payment_id,storage_path'),
     ])
-    if (bookingResult.error || serviceResult.error) {
-      setError(`Bookings could not be loaded: ${bookingResult.error?.message ?? serviceResult.error?.message}`)
+    if (bookingResult.error || serviceResult.error || paymentResult.error || proofResult.error) {
+      setError(`Bookings could not be loaded: ${bookingResult.error?.message ?? serviceResult.error?.message ?? paymentResult.error?.message ?? proofResult.error?.message}`)
       setLoading(false)
       return
     }
     const serviceMap = new Map(((serviceResult.data ?? []) as ServiceRow[]).map((service) => [service.id, service]))
-    setBookings(((bookingResult.data ?? []) as Omit<BookingRow, 'service_name' | 'price'>[]).map((booking) => ({
+    const paymentMap = new Map(((paymentResult.data ?? []) as PaymentRow[]).map((payment) => [payment.booking_id, payment]))
+    const proofMap = new Map(((proofResult.data ?? []) as ProofRow[]).map((proof) => [proof.payment_id, proof]))
+    setBookings(((bookingResult.data ?? []) as Omit<BookingRow, 'service_name' | 'price' | 'payment_id' | 'payment_status' | 'proof_path'>[]).map((booking) => {
+      const payment = paymentMap.get(booking.id)
+      const proof = payment ? proofMap.get(payment.id) : undefined
+      return {
       ...booking,
       service_name: serviceMap.get(booking.service_id)?.name ?? 'Unknown service',
       price: serviceMap.get(booking.service_id)?.price ?? 0,
-    })))
+      quoted_amount: Number(booking.quoted_amount),
+      payment_id: payment?.id ?? null,
+      payment_status: payment?.status ?? null,
+      proof_path: proof?.storage_path ?? null,
+    }}))
     setError('')
     setLoading(false)
   }, [supabase])
 
   useEffect(() => {
     if (!supabase) {
-      setError('Add SUPABASE_URL and SUPABASE_ANON_KEY to enable the admin dashboard.')
+      setError('Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to enable the admin dashboard.')
       setLoading(false)
       return
     }
@@ -124,6 +144,20 @@ export function SupabaseAdminDashboard() {
     )
   }, [bookings, search, statusFilter, dateFilter])
 
+  const paymentReviews = useMemo<PaymentReviewItem[]>(() => bookings.flatMap((booking) => {
+    if (booking.status !== 'pending' || booking.payment_status !== 'proof_submitted' || !booking.payment_id || !booking.proof_path) return []
+    return [{
+      bookingId: booking.id,
+      paymentId: booking.payment_id,
+      customer: booking.customer_name,
+      bookingDate: formatDate(booking.booking_date),
+      bookingTime: `${formatTime(booking.start_time)} – ${formatTime(booking.end_time)}`,
+      courtNumber: booking.court_number,
+      amount: booking.quoted_amount,
+      proofPath: booking.proof_path,
+    }]
+  }), [bookings])
+
   const openAction = (booking: BookingRow, mode: Action['mode']) => {
     setAction({ booking, mode })
     setError('')
@@ -132,9 +166,48 @@ export function SupabaseAdminDashboard() {
     setRescheduleCourt(booking.court_number)
   }
 
+  const reviewPayment = async (bookingId: string, paymentId: string, status: 'verified' | 'rejected') => {
+    if (!supabase) return
+    setSavingPaymentId(paymentId)
+    setError('')
+    setNotice('')
+    const { data, error: paymentError } = await supabase
+      .from('booking_payments')
+      .update({ status })
+      .eq('id', paymentId)
+      .eq('status', 'proof_submitted')
+      .select('id')
+      .maybeSingle()
+    setSavingPaymentId(null)
+    if (paymentError || !data) {
+      const message = paymentError?.message ?? 'This payment proof has already been reviewed.'
+      await loadBookings()
+      setError(message)
+      return
+    }
+    await loadBookings()
+    if (status === 'rejected') {
+      setNotice('Booking declined.')
+      return
+    }
+    const { error: emailError } = await supabase.functions.invoke('send-booking-confirmation', {
+      body: { bookingId },
+    })
+    setNotice(emailError
+      ? 'Booking approved, but the receipt email could not be sent. Check the email function setup.'
+      : 'Booking approved and receipt email sent.')
+  }
+
   const confirmAction = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!supabase || !action) return
+    const paymentId = action.booking.payment_id
+    if (paymentId && action.booking.payment_status === 'proof_submitted' && (action.mode === 'approve' || action.mode === 'decline')) {
+      const { booking, mode } = action
+      setAction(null)
+      await reviewPayment(booking.id, paymentId, mode === 'approve' ? 'verified' : 'rejected')
+      return
+    }
     setSaving(true)
     setError('')
     const updates = action.mode === 'reschedule'
@@ -154,8 +227,16 @@ export function SupabaseAdminDashboard() {
       return
     }
     setNotice(action.mode === 'reschedule' ? 'Booking rescheduled.' : `Booking ${action.mode === 'approve' ? 'approved' : action.mode === 'cancel' ? 'cancelled' : 'declined'}.`)
+    const approvedBookingId = action.mode === 'approve' ? action.booking.id : null
     setAction(null)
     await loadBookings()
+    if (approvedBookingId) {
+      const { error: emailError } = await supabase.functions.invoke('send-booking-confirmation', {
+        body: { bookingId: approvedBookingId },
+      })
+      if (emailError) setNotice('Booking approved, but the receipt email could not be sent. Check the email function setup.')
+      else setNotice('Booking approved and receipt email sent.')
+    }
   }
 
   const exportBookings = () => {
@@ -177,7 +258,7 @@ export function SupabaseAdminDashboard() {
     router.replace('/admin-login')
   }
 
-  if (!authorized) return <main className="admin-page"><section className="admin-content"><div className="admin-empty">{loading ? 'Checking staff access…' : error}</div></section></main>
+  if (!authorized) return <main className="admin-page"><section className="admin-content">{loading ? <PickleballLoader variant="section" message="Checking staff access…" /> : <div className="admin-empty">{error}</div>}</section></main>
 
   return (
     <main className="admin-page">
@@ -191,15 +272,21 @@ export function SupabaseAdminDashboard() {
         <div className="admin-content">
           <div className="admin-heading"><div><div className="section-kicker">COURT OPERATIONS · {formatDate(todayKey()).toUpperCase()}</div><h1>Manage <em>bookings.</em></h1><p>Review and update customer requests. Status changes update public availability live.</p></div><button type="button" className="button button-outline export-button" onClick={exportBookings}><ArrowDownToLine aria-hidden="true" /> Export CSV</button></div>
           <section className="admin-stats" aria-label="Booking totals"><article><span>TOTAL BOOKINGS</span><div><strong>{bookings.length}</strong><i><CalendarDays aria-hidden="true" /></i></div><small>All dates</small></article><article><span>PENDING REQUESTS</span><div><strong>{bookings.filter((booking) => booking.status === 'pending').length}</strong><i className="stat-pending"><Clock3 aria-hidden="true" /></i></div><small>Awaiting staff review</small></article><article><span>APPROVED</span><div><strong>{bookings.filter((booking) => booking.status === 'approved').length}</strong><i className="stat-green"><Check aria-hidden="true" /></i></div><small>Confirmed reservations</small></article></section>
+          <PaymentReviewQueue
+            bookings={paymentReviews}
+            savingPaymentId={savingPaymentId}
+            onApprove={(booking) => void reviewPayment(booking.bookingId, booking.paymentId, 'verified')}
+            onReject={(booking) => void reviewPayment(booking.bookingId, booking.paymentId, 'rejected')}
+          />
           <section className="admin-table-card" aria-labelledby="bookings-title">
-            <div className="table-heading"><div><div className="section-kicker">RESERVATIONS</div><h2 id="bookings-title">Bookings <span>{filteredBookings.length}</span></h2></div><div className="table-filters"><label className="search-box"><Search aria-hidden="true" /><span className="sr-only">Search bookings</span><input type="search" placeholder="Search name, phone, or email…" value={search} onChange={(event) => setSearch(event.target.value)} /></label><label><span className="sr-only">Filter by status</span><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">All statuses</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="declined">Declined</option><option value="cancelled">Cancelled</option></select></label><label><span className="sr-only">Filter by date</span><input type="date" aria-label="Filter by date" value={dateFilter} onChange={(event) => setDateFilter(event.target.value)} /></label></div></div>
+            <div className="table-heading"><div><div className="section-kicker">RESERVATIONS</div><h2 id="bookings-title">Bookings <span>{filteredBookings.length}</span></h2></div><div className="table-filters"><label className="search-box"><Search aria-hidden="true" /><span className="sr-only">Search bookings</span><input type="search" placeholder="Search name, phone, or email…" value={search} onChange={(event) => setSearch(event.target.value)} /></label><label><span className="sr-only">Filter by status</span><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">All statuses</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="declined">Declined</option><option value="cancelled">Cancelled</option><option value="expired">Expired</option></select></label><label><span className="sr-only">Filter by date</span><input type="date" aria-label="Filter by date" value={dateFilter} onChange={(event) => setDateFilter(event.target.value)} /></label></div></div>
             {error && <p className="availability-error" role="alert">{error}</p>}{notice && <p className="availability-notice" role="status">{notice}</p>}
-            {loading ? <div className="admin-empty">Loading bookings…</div> : filteredBookings.length === 0 ? <div className="admin-empty"><Users aria-hidden="true" /><strong>No bookings found</strong><span>Try adjusting the search or filters.</span></div> : <div className="table-scroll"><table><caption className="sr-only">RALLY 7 bookings and administrative actions</caption><thead><tr><th scope="col">CUSTOMER</th><th scope="col">SERVICE</th><th scope="col">DATE & TIME</th><th scope="col">COURT</th><th scope="col">STATUS</th><th scope="col">ACTIONS</th></tr></thead><tbody>{filteredBookings.map((booking) => <tr key={booking.id}><td data-mobile-label="CUSTOMER"><span className="customer-cell">{booking.customer_name}</span><small>{booking.customer_email} · {booking.customer_phone}</small></td><td data-mobile-label="SERVICE">{booking.service_name}<small>{priceLabel(booking.price)}/hour</small></td><td data-mobile-label="DATE & TIME">{formatDate(booking.booking_date)}<small>{formatTime(booking.start_time)} – {formatTime(booking.end_time)}</small></td><td data-mobile-label="COURT"><span className="court-badge">Court {booking.court_number}</span></td><td data-mobile-label="STATUS"><span className={`status-badge status-${booking.status}`}>{booking.status === 'approved' ? <Check aria-hidden="true" /> : booking.status === 'pending' ? <Clock3 aria-hidden="true" /> : <X aria-hidden="true" />}{booking.status}</span></td><td data-mobile-label="ACTIONS"><div className="row-actions"><button type="button" title="Approve" aria-label={`Approve booking for ${booking.customer_name}`} disabled={booking.status !== 'pending'} onClick={() => openAction(booking, 'approve')}><Check aria-hidden="true" /></button><button type="button" title={booking.status === 'approved' ? 'Cancel booking' : 'Decline'} aria-label={`${booking.status === 'approved' ? 'Cancel' : 'Decline'} booking for ${booking.customer_name}`} disabled={booking.status !== 'pending' && booking.status !== 'approved'} onClick={() => openAction(booking, booking.status === 'approved' ? 'cancel' : 'decline')}><X aria-hidden="true" /></button><button type="button" title="Reschedule" aria-label={`Reschedule booking for ${booking.customer_name}`} disabled={booking.status === 'declined' || booking.status === 'cancelled'} onClick={() => openAction(booking, 'reschedule')}><CalendarDays aria-hidden="true" /></button></div></td></tr>)}</tbody></table></div>}
+            {loading ? <PickleballLoader variant="section" message="Loading bookings…" /> : filteredBookings.length === 0 ? <div className="admin-empty"><Users aria-hidden="true" /><strong>No bookings found</strong><span>Try adjusting the search or filters.</span></div> : <div className="table-scroll"><table><caption className="sr-only">RALLY 7 bookings and administrative actions</caption><thead><tr><th scope="col">CUSTOMER</th><th scope="col">SERVICE</th><th scope="col">DATE & TIME</th><th scope="col">COURT</th><th scope="col">STATUS</th><th scope="col">ACTIONS</th></tr></thead><tbody>{filteredBookings.map((booking) => <tr key={booking.id}><td data-mobile-label="CUSTOMER"><span className="customer-cell">{booking.customer_name}</span><small>{booking.customer_email} · {booking.customer_phone}</small></td><td data-mobile-label="SERVICE">{booking.service_name}<small>{priceLabel(booking.price)}/hour</small></td><td data-mobile-label="DATE & TIME">{formatDate(booking.booking_date)}<small>{formatTime(booking.start_time)} – {formatTime(booking.end_time)}</small></td><td data-mobile-label="COURT"><span className="court-badge">Court {booking.court_number}</span></td><td data-mobile-label="STATUS"><span className={`status-badge status-${booking.status}`}>{booking.status === 'approved' ? <Check aria-hidden="true" /> : booking.status === 'pending' ? <Clock3 aria-hidden="true" /> : <X aria-hidden="true" />}{booking.status}</span></td><td data-mobile-label="ACTIONS"><div className="row-actions"><button type="button" title="Approve" aria-label={`Approve booking for ${booking.customer_name}`} disabled={booking.status !== 'pending'} onClick={() => openAction(booking, 'approve')}><Check aria-hidden="true" /></button><button type="button" title={booking.status === 'approved' ? 'Cancel booking' : 'Decline'} aria-label={`${booking.status === 'approved' ? 'Cancel' : 'Decline'} booking for ${booking.customer_name}`} disabled={booking.status !== 'pending' && booking.status !== 'approved'} onClick={() => openAction(booking, booking.status === 'approved' ? 'cancel' : 'decline')}><X aria-hidden="true" /></button><button type="button" title="Reschedule" aria-label={`Reschedule booking for ${booking.customer_name}`} disabled={booking.status === 'declined' || booking.status === 'cancelled' || booking.status === 'expired'} onClick={() => openAction(booking, 'reschedule')}><CalendarDays aria-hidden="true" /></button></div></td></tr>)}</tbody></table></div>}
           </section>
           <p className="admin-footnote"><ShieldCheck aria-hidden="true" /> Admin-only access enforced by Supabase Auth and row-level security.</p>
         </div>
       </section>
-      {action && <div className="booking-review-backdrop"><section className="booking-review-modal" role="dialog" aria-modal="true" aria-labelledby="booking-action-title"><div className="booking-review-head"><div><div className="section-kicker">CONFIRM BOOKING CHANGE</div><h2 id="booking-action-title">{action.mode === 'approve' ? 'Approve request?' : action.mode === 'decline' ? 'Decline request?' : action.mode === 'cancel' ? 'Cancel booking?' : 'Reschedule booking?'}</h2></div><button type="button" className="modal-close" aria-label="Close dialog" onClick={() => setAction(null)}><X aria-hidden="true" /></button></div><p>{action.booking.customer_name} · {formatDate(action.booking.booking_date)} · {formatTime(action.booking.start_time)}–{formatTime(action.booking.end_time)}</p>{action.mode === 'reschedule' && <div className="reschedule-fields"><label>Date<input type="date" min={todayKey()} required value={rescheduleDate} onChange={(event) => setRescheduleDate(event.target.value)} /></label><label>Start time<input type="time" required value={rescheduleTime} onChange={(event) => setRescheduleTime(event.target.value)} /></label><label>Court<select value={rescheduleCourt} onChange={(event) => setRescheduleCourt(Number(event.target.value))}>{Array.from({ length: 7 }, (_, index) => <option key={index + 1} value={index + 1}>Court {index + 1}</option>)}</select></label></div>}{error && <p className="availability-error" role="alert">{error}</p>}<form onSubmit={confirmAction}><div className="booking-review-actions"><button type="button" className="button button-outline" onClick={() => setAction(null)}>Cancel</button><button type="submit" className="button button-primary" disabled={saving}>{saving ? 'Saving…' : action.mode === 'approve' ? 'Confirm approval' : action.mode === 'decline' ? 'Confirm decline' : action.mode === 'cancel' ? 'Confirm cancellation' : 'Confirm reschedule'}</button></div></form></section></div>}
+      {action && <div className="booking-review-backdrop"><section className="booking-review-modal" role="dialog" aria-modal="true" aria-labelledby="booking-action-title"><div className="booking-review-head"><div><div className="section-kicker">CONFIRM BOOKING CHANGE</div><h2 id="booking-action-title">{action.mode === 'approve' ? 'Approve request?' : action.mode === 'decline' ? 'Decline request?' : action.mode === 'cancel' ? 'Cancel booking?' : 'Reschedule booking?'}</h2></div><button type="button" className="modal-close" aria-label="Close dialog" onClick={() => setAction(null)}><X aria-hidden="true" /></button></div><p>{action.booking.customer_name} · {formatDate(action.booking.booking_date)} · {formatTime(action.booking.start_time)}–{formatTime(action.booking.end_time)}</p>{action.mode === 'reschedule' && <div className="reschedule-fields"><label>Date<input type="date" min={todayKey()} required value={rescheduleDate} onChange={(event) => setRescheduleDate(event.target.value)} /></label><label>Start time<input type="time" required value={rescheduleTime} onChange={(event) => setRescheduleTime(event.target.value)} /></label><label>Court<select value={rescheduleCourt} onChange={(event) => setRescheduleCourt(Number(event.target.value))}>{Array.from({ length: 7 }, (_, index) => <option key={index + 1} value={index + 1}>Court {index + 1}</option>)}</select></label></div>}{error && <p className="availability-error" role="alert">{error}</p>}<form onSubmit={confirmAction}><div className="booking-review-actions"><button type="button" className="button button-outline" onClick={() => setAction(null)}>Cancel</button><button type="submit" className="button button-primary button-busy-stable" disabled={saving}>{saving ? <><PickleballLoader variant="inline" message="Saving booking change…" /> Saving…</> : action.mode === 'approve' ? 'Confirm approval' : action.mode === 'decline' ? 'Confirm decline' : action.mode === 'cancel' ? 'Confirm cancellation' : 'Confirm reschedule'}</button></div></form></section></div>}
     </main>
   )
 }

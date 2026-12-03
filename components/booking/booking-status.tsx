@@ -2,11 +2,12 @@
 
 import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowLeft, CalendarDays, Clock3, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, CalendarDays, Check, Clock3, ShieldCheck, X } from 'lucide-react'
 import { BrandLink } from '@/components/landing/site'
+import { PickleballLoader } from '@/components/ui/pickleball-loader'
 import { getSupabaseClient } from '@/lib/supabase'
 
-type BookingStatusData = { booking_date: string; start_time: string; end_time: string; status: 'pending' | 'approved' | 'declined' | 'cancelled' }
+type BookingStatusData = { booking_date: string; start_time: string; end_time: string; status: 'pending' | 'approved' | 'declined' | 'cancelled' | 'expired'; cancellation_reason: string | null; expires_at: string | null }
 
 const formatTime = (value: string) => {
   const [hoursText, minutes] = value.split(':')
@@ -58,25 +59,72 @@ export function BookingStatus({ token }: { token: string }) {
   const dateLabel = booking
     ? new Date(`${booking.booking_date}T12:00:00`).toLocaleDateString('en-PH', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
     : ''
+  const notFound = !loading && !booking && error === 'No booking was found for this status link.'
+  const statusHeading = booking
+    ? {
+        pending: 'Your request is pending.',
+        approved: 'Your booking is approved.',
+        declined: 'Your request was declined.',
+        cancelled: 'This booking was cancelled.',
+        expired: 'Your booking hold expired.',
+      }[booking.status]
+    : loading
+      ? 'Checking your booking…'
+      : notFound
+        ? 'Booking not found.'
+        : 'Status unavailable.'
+  const statusMessage = booking?.status === 'approved'
+    ? 'Your booking is approved. We look forward to seeing you on court.'
+    : booking?.status === 'declined'
+      ? 'Your request was declined. The time slot is available again on the booking page.'
+      : booking?.status === 'expired'
+        ? 'The 15-minute hold expired before staff reviewed the request. The time slot is available again.'
+        : booking?.status === 'cancelled'
+          ? 'This booking was cancelled and its time slot is available again.'
+          : booking?.status === 'pending' && booking.expires_at === null
+            ? 'Your payment proof is awaiting staff review. The court time remains held while it is reviewed.'
+            : booking?.status === 'pending'
+              ? 'Staff are reviewing your request. Pending requests temporarily hold this time slot for 15 minutes.'
+              : loading
+                ? 'We’re checking the latest details for this private booking link.'
+                : notFound
+                  ? 'No booking matches this link. Check that you opened the complete URL or book a new session.'
+                  : 'Booking status is temporarily unavailable. Please try again later.'
 
   return (
-    <main className="booking-shell">
+    <main className="booking-shell booking-status-page">
       <header className="booking-topbar"><div className="booking-topbar-inner"><BrandLink /><div className="booking-topbar-meta"><span className="booking-live"><i /> Booking status</span><small><CalendarDays aria-hidden="true" /> RALLY 7 · Castillejos</small></div></div></header>
-      <div className="booking-page">
-        <div className="booking-header"><Link className="back-link" href="/"><ArrowLeft aria-hidden="true" /> Back to RALLY 7</Link><div className="section-kicker">YOUR RESERVATION</div><h1>Booking <em>status.</em></h1><p>Updates appear here as soon as staff review your request.</p></div>
-        <section className="success-card pending-confirmation" aria-live="polite">
-          <div className="success-icon"><Clock3 aria-hidden="true" /></div>
-          <div className="section-kicker">REQUEST STATUS</div>
-          <h2>{loading ? 'Checking your ' : 'Your request is '}<em>{loading ? 'booking…' : booking?.status ?? 'not found'}</em></h2>
-          {error && <p className="availability-error" role="alert">{error}</p>}
-          {booking && <div className="review-card">
-            <div className="review-heading"><span>LIVE BOOKING STATUS</span><strong className={`status-badge status-${booking.status}`}>{booking.status}</strong></div>
-            <div className="review-row"><span>Date</span><strong>{dateLabel}</strong></div>
-            <div className="review-row"><span>Time</span><strong>{formatTime(booking.start_time)} – {formatTime(booking.end_time)}</strong></div>
-            <div className="review-row"><span>Realtime</span><strong>{realtimeConnected ? 'Connected' : 'Reconnecting / refresh fallback'}</strong></div>
+      <div className="booking-status-content">
+        <div className="booking-status-page-heading">
+          <Link className="booking-status-back" href="/"><ArrowLeft aria-hidden="true" /> Back to RALLY 7</Link>
+          <span className="section-kicker">YOUR RESERVATION</span>
+          <h1>Booking <em>status.</em></h1>
+          <p>Updates appear here as soon as staff review your request.</p>
+        </div>
+        <section className="booking-status-card" aria-live="polite">
+          <div className={`booking-status-state ${booking ? `is-${booking.status}` : ''}`}>
+            {booking && <div className="booking-status-icon" aria-hidden="true">
+              {booking.status === 'pending' ? <Clock3 /> : booking.status === 'approved' ? <Check /> : <X />}
+            </div>}
+            <span className="booking-status-kicker">{booking ? 'REQUEST STATUS' : loading ? 'PLEASE WAIT' : notFound ? 'LINK NOT FOUND' : 'TEMPORARY ISSUE'}</span>
+            <h2>{statusHeading}</h2>
+          </div>
+          {error && !notFound && <p className="booking-status-error" role="alert">{error}</p>}
+          {booking && <div className="booking-status-details">
+            <div className="booking-status-row"><span>Booking reference</span><strong>R7-{token.slice(0, 8).toUpperCase()}</strong></div>
+            <div className="booking-status-row"><span>Date</span><strong>{dateLabel}</strong></div>
+            <div className="booking-status-row"><span>Play time</span><strong>{formatTime(booking.start_time)} – {formatTime(booking.end_time)}</strong></div>
           </div>}
-          <p>{booking?.status === 'approved' ? 'Your booking is approved. We look forward to seeing you on court.' : booking?.status === 'declined' ? 'Your request was declined. The time slot is available again on the booking page.' : booking?.status === 'cancelled' ? 'This booking was cancelled and its time slot is available again.' : booking?.status === 'pending' ? 'Staff are reviewing your request. Pending requests temporarily hold this time slot.' : 'Keep this link to check your booking status.'}</p>
-          <div className="success-actions"><Link className="button button-primary" href="/book">Book another session</Link><span className="demo-disclaimer"><ShieldCheck aria-hidden="true" /> Keep this private link to view status updates.</span></div>
+          {booking && <div className={`booking-status-connection ${realtimeConnected ? 'is-connected' : ''}`} role="status">
+            <i aria-hidden="true" /> {realtimeConnected ? 'Live updates connected' : 'Reconnecting · automatic refresh is active'}
+          </div>}
+          {loading
+            ? <PickleballLoader variant="section" message={statusMessage} />
+            : <p className="booking-status-message">{statusMessage}</p>}
+          <div className="booking-status-actions">
+            <Link className="button button-primary" href="/book">Book another session</Link>
+            <span className="booking-status-private"><ShieldCheck aria-hidden="true" /> Keep this private link to view status updates.</span>
+          </div>
         </section>
       </div>
       <footer className="booking-footer"><BrandLink /><span><CalendarDays aria-hidden="true" /> RALLY 7 · Castillejos, Zambales</span></footer>

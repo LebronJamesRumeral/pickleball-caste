@@ -3,6 +3,7 @@
 import { FormEvent, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { CalendarCheck, Eye, EyeOff, LockKeyhole, Mail, ShieldCheck, Users } from 'lucide-react'
+import { PickleballLoader } from '@/components/ui/pickleball-loader'
 import { getSupabaseClient } from '@/lib/supabase'
 
 export function AdminLogin() {
@@ -68,7 +69,7 @@ export function AdminLogin() {
             <div className="admin-login-field"><LockKeyhole aria-hidden="true"/><input id="staff-password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" placeholder="Enter your password" value={password} onChange={(event) => setPassword(event.target.value)} required /><button type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((value) => !value)}>{showPassword ? <EyeOff aria-hidden="true"/> : <Eye aria-hidden="true"/>}</button></div>
 
             {error&&<p className="availability-error" role="alert">{error}</p>}
-            <button className="admin-login-submit" type="submit" disabled={loading}>{loading?'Signing in…':'Login'} <span aria-hidden="true">→</span></button>
+            <button className="admin-login-submit" type="submit" disabled={loading}>{loading ? <><PickleballLoader variant="inline" message="Signing in…" /> Signing in…</> : 'Login'} <span aria-hidden="true">→</span></button>
           </form>
 
           <div className="admin-login-footer"><small>© 2026 RALLY 7 · Court Administration</small><span><ShieldCheck aria-hidden="true"/> Secure staff access</span></div>

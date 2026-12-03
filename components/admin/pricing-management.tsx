@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { useCallback, useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ArrowLeft, Check, LogOut, Save, ShieldCheck, Tag } from 'lucide-react'
+import { PickleballLoader } from '@/components/ui/pickleball-loader'
 import { getSupabaseClient } from '@/lib/supabase'
 
 type Service = { id: string; name: string; description: string; price: number; is_active: boolean; sort_order: number }
@@ -51,7 +52,7 @@ export function PricingManagement() {
 
   useEffect(() => {
     if (!supabase) {
-      setError('Add SUPABASE_URL and SUPABASE_ANON_KEY to manage pricing.')
+      setError('Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to manage pricing.')
       setLoading(false)
       return
     }
@@ -129,7 +130,7 @@ export function PricingManagement() {
   }
 
   if (!authorized) {
-    return <main className="admin-page"><section className="admin-content"><div className="admin-empty">{loading ? 'Checking staff access…' : error}</div></section></main>
+    return <main className="admin-page"><section className="admin-content">{loading ? <PickleballLoader variant="section" message="Checking staff access…" /> : <div className="admin-empty">{error}</div>}</section></main>
   }
 
   return (
@@ -147,11 +148,11 @@ export function PricingManagement() {
           {notice && <p className="availability-notice" role="status">{notice}</p>}
           <section className="admin-table-card pricing-admin-card" aria-labelledby="service-prices-title">
             <div className="table-heading"><div><div className="section-kicker">HOURLY RATES</div><h2 id="service-prices-title">Booking services</h2></div><span className="admin-footnote"><ShieldCheck aria-hidden="true" /> Admin-only editing</span></div>
-            {loading ? <div className="availability-state">Loading current prices…</div> : services.length === 0 ? <div className="availability-state">No services found.</div> : <div className="pricing-edit-list">{services.map((service) => <article className="pricing-edit-row" key={service.id}><div className="pricing-edit-copy"><strong>{service.name}</strong><small>{service.description || 'No description'}</small><span className={`status-badge ${service.is_active ? 'status-approved' : 'status-cancelled'}`}>{service.is_active ? 'Shown publicly' : 'Hidden publicly'}</span></div><label className="pricing-edit-input"><span>Price per hour</span><div><b>₱</b><input type="number" min="0" step="0.01" inputMode="decimal" aria-label={`${service.name} hourly price`} value={prices[service.id] ?? ''} onChange={(event) => setPrices((current) => ({ ...current, [service.id]: event.target.value }))} /></div></label><button type="button" className="button button-primary pricing-save" onClick={() => void saveService(service)} disabled={savingService === service.id || Number(prices[service.id]) === Number(service.price)}>{savingService === service.id ? 'Saving…' : <><Save aria-hidden="true" /> Save</>}</button></article>)}</div>}
+            {loading ? <PickleballLoader variant="section" message="Loading current prices…" /> : services.length === 0 ? <div className="availability-state">No services found.</div> : <div className="pricing-edit-list">{services.map((service) => <article className="pricing-edit-row" key={service.id}><div className="pricing-edit-copy"><strong>{service.name}</strong><small>{service.description || 'No description'}</small><span className={`status-badge ${service.is_active ? 'status-approved' : 'status-cancelled'}`}>{service.is_active ? 'Shown publicly' : 'Hidden publicly'}</span></div><label className="pricing-edit-input"><span>Price per hour</span><div><b>₱</b><input type="number" min="0" step="0.01" inputMode="decimal" aria-label={`${service.name} hourly price`} value={prices[service.id] ?? ''} onChange={(event) => setPrices((current) => ({ ...current, [service.id]: event.target.value }))} /></div></label><button type="button" className="button button-primary pricing-save button-busy-stable" onClick={() => void saveService(service)} disabled={savingService === service.id || Number(prices[service.id]) === Number(service.price)}>{savingService === service.id ? <><PickleballLoader variant="inline" message="Saving price…" /> Saving…</> : <><Save aria-hidden="true" /> Save</>}</button></article>)}</div>}
           </section>
           <section className="admin-table-card pricing-admin-card" aria-labelledby="extras-prices-title">
             <div className="table-heading"><div><div className="section-kicker">OPTIONAL EXTRAS</div><h2 id="extras-prices-title">Add-on pricing</h2></div></div>
-            <div className="pricing-extras-grid"><label className="pricing-edit-input"><span>Paddle rental · each per hour</span><div><b>₱</b><input type="number" min="0" step="0.01" inputMode="decimal" value={extraValues.paddle_rental_price} onChange={(event) => setExtraValues((current) => ({ ...current, paddle_rental_price: event.target.value }))} /></div></label><label className="pricing-edit-input"><span>Pickleballs to keep · each</span><div><b>₱</b><input type="number" min="0" step="0.01" inputMode="decimal" value={extraValues.pickleballs_price} onChange={(event) => setExtraValues((current) => ({ ...current, pickleballs_price: event.target.value }))} /></div></label><button type="button" className="button button-primary pricing-save" onClick={() => void saveExtras()} disabled={savingExtras || (Number(extraValues.paddle_rental_price) === Number(extras.paddle_rental_price) && Number(extraValues.pickleballs_price) === Number(extras.pickleballs_price))}>{savingExtras ? 'Saving…' : <><Check aria-hidden="true" /> Save add-ons</>}</button></div>
+            <div className="pricing-extras-grid"><label className="pricing-edit-input"><span>Paddle rental · each per hour</span><div><b>₱</b><input type="number" min="0" step="0.01" inputMode="decimal" value={extraValues.paddle_rental_price} onChange={(event) => setExtraValues((current) => ({ ...current, paddle_rental_price: event.target.value }))} /></div></label><label className="pricing-edit-input"><span>Pickleballs to keep · each</span><div><b>₱</b><input type="number" min="0" step="0.01" inputMode="decimal" value={extraValues.pickleballs_price} onChange={(event) => setExtraValues((current) => ({ ...current, pickleballs_price: event.target.value }))} /></div></label><button type="button" className="button button-primary pricing-save button-busy-stable" onClick={() => void saveExtras()} disabled={savingExtras || (Number(extraValues.paddle_rental_price) === Number(extras.paddle_rental_price) && Number(extraValues.pickleballs_price) === Number(extras.pickleballs_price))}>{savingExtras ? <><PickleballLoader variant="inline" message="Saving add-ons…" /> Saving…</> : <><Check aria-hidden="true" /> Save add-ons</>}</button></div>
           </section>
           <p className="admin-footnote"><ShieldCheck aria-hidden="true" /> All changes are saved in Supabase; only authenticated admins can change prices.</p>
         </div>

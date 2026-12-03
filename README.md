@@ -5,10 +5,9 @@ A mobile-first court booking application for RALLY 7 in Castillejos, Zambales. T
 ## Local development
 
 1. Create a Supabase project.
-2. Copy `.env.example` to `.env.local` and set `SUPABASE_URL` and `SUPABASE_ANON_KEY` from the Supabase project API settings. The Next.js config exposes only these URL/anon-key values to browser code; never put the `service_role` key in this app.
-3. Run `supabase/migrations/20261126000100_booking_backend.sql` in the Supabase SQL Editor, or initialize/link the Supabase CLI (`supabase init`, `supabase link --project-ref <project-ref>`) and run `supabase db push`.
-4. Run `supabase/migrations/20261126000200_pricing_management.sql` after the booking migration to enable editable public rates.
-5. Create an admin user in Supabase Authentication (email/password). Then promote its profile in the SQL Editor:
+2. Copy `.env.example` to `.env.local` and set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` from the Supabase project API settings. The anon key is intended for browser use and is protected by the database's row-level security; never put the `service_role` key in this app.
+3. Apply every SQL migration in `supabase/migrations/` in timestamp order in the Supabase SQL Editor, one file at a time. Alternatively, initialize/link the Supabase CLI (`supabase init`, `supabase link --project-ref <project-ref>`) and run `supabase db push`.
+4. Create an admin user in Supabase Authentication (email/password). Then promote its profile in the SQL Editor:
 
    ```sql
    update public.profiles
@@ -16,21 +15,26 @@ A mobile-first court booking application for RALLY 7 in Castillejos, Zambales. T
    where id = (select id from auth.users where email = 'admin@example.com');
    ```
 
+5. To deliver approval receipts, configure a verified sender in Resend, deploy `send-booking-confirmation` with `supabase functions deploy send-booking-confirmation`, then set the Edge Function secrets with `supabase secrets set RESEND_API_KEY=your-key RESEND_FROM_EMAIL="RALLY 7 <bookings@yourdomain.com>"`. Supabase supplies the function URL and service-role credential at runtime; neither belongs in the browser environment.
 6. Start the app with `npm run dev`.
 
-The migration seeds four services and daily 6:00 AM–12:00 MN business hours. Update them in the Supabase tables to match actual offerings. The database uses custom Realtime Broadcast events for public availability and customer status; keep Realtime enabled for the project. Admin booking changes also use Postgres Changes and the migration adds `bookings` to `supabase_realtime` when that publication exists.
+The migrations seed four services, daily 6:00 AM–12:00 MN business hours, and default add-on prices. Update them in the Supabase tables to match actual offerings. The database uses custom Realtime Broadcast events for public availability and customer status; keep Realtime enabled for the project. Admin booking changes also use Postgres Changes and the migration adds `bookings` to `supabase_realtime` when that publication exists.
+
+The operations migrations expire unreviewed booking holds after 15 minutes using `pg_cron`. A proof submission keeps its pending booking held until staff approves or declines it. Proofs are private JPG/PNG files limited to 5 MB; only administrators can create a temporary signed URL to view them. Approval queues a receipt and invokes the `send-booking-confirmation` Edge Function, which sends through Resend. The schema also includes shared court settings and an admin-readable audit log.
 
 ## Routes and behavior
 
 - `/` — club landing page and booking entry points.
-- `/book` — service, date, court, and duration selection; pending requests are temporarily blocked and displayed separately from approved bookings.
+- `/book` — service, date, court, and duration selection, followed by a demo QR, payment-proof image upload, and pending confirmation.
 - `/booking-status/[token]` — private, unguessable status link that updates live when staff approve, decline, or cancel a request. Notifications are on-screen; no email provider or Edge Function is configured.
 - `/admin-login` — Supabase email/password sign-in.
-- `/admin` — authenticated admin booking list with status/date filters, CSV export, and confirmed approve, decline, and reschedule actions.
+- `/admin` — authenticated admin booking list with status/date filters, CSV export, private proof-image review, and booking approval.
 - `/admin/pricing` — authenticated editor for service rates and add-on prices shown on the public landing page.
+
+The receipt sender requires a configured Resend API key and verified sender address. If email delivery fails, the booking remains approved and the failed message remains in the email outbox for retry.
 
 ## Security and booking rules
 
-Row Level Security is enabled for every application table. Anonymous visitors can read service, schedule, and pricing data and create pending requests, while booking records are readable or mutable only by authenticated admins. Public availability and customer status use narrowly scoped RPCs and Broadcast payloads; neither exposes customer contact details. Database triggers reject past dates/times, blocked dates, inactive services, and bookings outside business hours. An exclusion constraint prevents overlapping active bookings per court, with additional unique indexes preventing duplicate requests from the same email or phone for the same slot. Pricing changes are protected by admin-only write policies and are sent to open landing pages via Supabase Realtime.
+Row Level Security is enabled for application tables. Anonymous visitors can read public service, schedule, pricing, and court settings and create pending requests; booking records and audit/payment records are restricted to admins. Public availability and customer status use narrowly scoped RPCs and Broadcast payloads; neither exposes customer contact details. Database triggers validate dates, blocked dates, active services, court status, and business hours. An exclusion constraint prevents overlapping active bookings per court. Pricing and court settings use admin-only write policies.
 
 The Supabase anon key is intended for browser use and is the only key used by this frontend. Never expose a Supabase service-role key.
