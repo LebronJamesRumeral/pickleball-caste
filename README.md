@@ -7,13 +7,15 @@ A mobile-first court booking application for RALLY 7 in Castillejos, Zambales. T
 1. Create a Supabase project.
 2. Copy `.env.example` to `.env.local` and set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` from the Supabase project API settings. The anon key is intended for browser use and is protected by the database's row-level security; never put the `service_role` key in this app.
 3. Apply every SQL migration in `supabase/migrations/` in timestamp order in the Supabase SQL Editor, one file at a time. Alternatively, initialize/link the Supabase CLI (`supabase init`, `supabase link --project-ref <project-ref>`) and run `supabase db push`.
-4. Create an admin user in Supabase Authentication (email/password). Then promote its profile in the SQL Editor:
+4. Create the admin user in Supabase Authentication > Users with the email `admin@pickleball.com` and a password you choose. Supabase Auth stores and verifies the password; application profiles store the user's email and role, never a plaintext password. Then run this in the SQL Editor to grant admin access:
 
    ```sql
    update public.profiles
    set role = 'admin'
-   where id = (select id from auth.users where email = 'admin@example.com');
+   where lower(email) = lower('admin@pickleball.com');
    ```
+
+   The profile and email are created/synchronized automatically when an Auth user is created or changes email. The migration does not create an Auth user or set a password; create the user through the Supabase dashboard first.
 
 5. To deliver approval receipts, configure a verified sender in Resend, deploy `send-booking-confirmation` with `supabase functions deploy send-booking-confirmation`, then set the Edge Function secrets with `supabase secrets set RESEND_API_KEY=your-key RESEND_FROM_EMAIL="RALLY 7 <bookings@yourdomain.com>"`. Supabase supplies the function URL and service-role credential at runtime; neither belongs in the browser environment.
 6. Start the app with `npm run dev`.

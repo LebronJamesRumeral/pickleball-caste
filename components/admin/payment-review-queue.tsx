@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Check, Eye, X } from 'lucide-react'
 import { PickleballLoader } from '@/components/ui/pickleball-loader'
 import { getSupabaseClient } from '@/lib/supabase'
@@ -28,9 +28,18 @@ export function PaymentReviewQueue({
   onReject: (booking: PaymentReviewItem) => void
 }) {
   const supabase = getSupabaseClient()
-  const [selected, setSelected] = useState<{ paymentId: string; url: string } | null>(null)
+  const [selected, setSelected] = useState<{ customer: string; url: string } | null>(null)
   const [loadingPaymentId, setLoadingPaymentId] = useState<string | null>(null)
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!selected) return
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSelected(null)
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [selected])
 
   async function showProof(booking: PaymentReviewItem) {
     if (!supabase) return
@@ -44,7 +53,7 @@ export function PaymentReviewQueue({
       setError('The private proof image could not be loaded.')
       return
     }
-    setSelected({ paymentId: booking.paymentId, url: data.signedUrl })
+    setSelected({ customer: booking.customer, url: data.signedUrl })
   }
 
   if (bookings.length === 0) return null
@@ -77,14 +86,33 @@ export function PaymentReviewQueue({
                 {savingPaymentId === booking.paymentId ? <><PickleballLoader variant="inline" message="Saving payment review…" /> Saving…</> : <><Check aria-hidden="true" /> Approve booking</>}
               </button>
             </div>
-            {selected?.paymentId === booking.paymentId && (
-              <div className="payment-proof-inline">
-                <img src={selected.url} alt={`Payment proof from ${booking.customer}`} />
-              </div>
-            )}
           </article>
         ))}
       </div>
+      {selected && (
+        <div
+          className="booking-review-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setSelected(null)
+          }}
+        >
+          <section className="booking-review-modal payment-proof-modal" role="dialog" aria-modal="true" aria-labelledby="payment-proof-title">
+            <div className="booking-review-head">
+              <div>
+                <div className="section-kicker">PAYMENT PROOF</div>
+                <h2 id="payment-proof-title">Proof from {selected.customer}</h2>
+              </div>
+              <button type="button" className="modal-close" aria-label="Close payment proof" onClick={() => setSelected(null)} autoFocus>
+                <X aria-hidden="true" />
+              </button>
+            </div>
+            <div className="payment-proof-modal-content">
+              <img src={selected.url} alt={`Payment proof from ${selected.customer}`} />
+            </div>
+          </section>
+        </div>
+      )}
     </section>
   )
 }
