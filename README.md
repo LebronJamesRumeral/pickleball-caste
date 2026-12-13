@@ -6,7 +6,7 @@ A mobile-first court booking application for RALLY 7 in Castillejos, Zambales. T
 
 1. Create a Supabase project.
 2. Copy `.env.example` to `.env.local` and set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` from the Supabase project API settings. The anon key is intended for browser use and is protected by the database's row-level security; never put the `service_role` key in this app.
-3. Apply every SQL migration in `supabase/migrations/` in timestamp order in the Supabase SQL Editor, one file at a time. Alternatively, initialize/link the Supabase CLI (`supabase init`, `supabase link --project-ref <project-ref>`) and run `supabase db push`.
+3. Apply every SQL migration in `supabase/migrations/` in timestamp order in the Supabase SQL Editor, one file at a time. The completed status is added in its own migration before the lifecycle-lock migration. Alternatively, initialize/link the Supabase CLI (`supabase init`, `supabase link --project-ref <project-ref>`) and run `supabase db push`.
 4. Create the admin user in Supabase Authentication > Users with the email `admin@pickleball.com` and a password you choose. Supabase Auth stores and verifies the password; application profiles store the user's email and role, never a plaintext password. Then run this in the SQL Editor to grant admin access:
 
    ```sql
@@ -22,7 +22,7 @@ A mobile-first court booking application for RALLY 7 in Castillejos, Zambales. T
 
 The migrations seed four services, daily 6:00 AM–12:00 MN business hours, and default add-on prices. Update them in the Supabase tables to match actual offerings. The database uses custom Realtime Broadcast events for public availability and customer status; keep Realtime enabled for the project. Admin booking changes also use Postgres Changes and the migration adds `bookings` to `supabase_realtime` when that publication exists.
 
-The operations migrations expire unreviewed booking holds after 15 minutes using `pg_cron`. A proof submission keeps its pending booking held until staff approves or declines it. Proofs are private JPG/PNG files limited to 5 MB; only administrators can create a temporary signed URL to view them. Approval queues a receipt and invokes the `send-booking-confirmation` Edge Function, which sends through Resend. The schema also includes shared court settings and an admin-readable audit log.
+The operations migrations expire unreviewed booking holds after 15 minutes using `pg_cron`. Independently, every session locks 15 minutes after its scheduled end: pending requests that were not approved expire, and approved bookings become completed. Locked and terminal bookings cannot be edited, including during the interval before the next cron run. A proof submission keeps its pending booking held until staff approves or declines it, but it does not extend the session lock. Proofs are private JPG/PNG files limited to 5 MB; only administrators can create a temporary signed URL to view them. Approval queues a receipt and invokes the `send-booking-confirmation` Edge Function, which sends through Resend. The schema also includes shared court settings and an admin-readable audit log.
 
 ## Routes and behavior
 

@@ -20,7 +20,7 @@ export const business = {
   courts: 7,
   openHour: 6,
   closeHour: 24,
-  racketPlayName: 'Badminton',
+  racketPlayName: 'Pickleball',
   bookingTypes: [
     { id: 'club', name: 'Club / Tenant / Hotel Guest', shortName: 'Club & Guest', price: 500, note: 'Your home court, any day of the week' },
     { id: 'staff', name: 'Staff Rate', shortName: 'Staff', price: 250, note: 'ID must be presented' },

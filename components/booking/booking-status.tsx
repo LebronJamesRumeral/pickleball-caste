@@ -1,13 +1,14 @@
 'use client'
 
 import Link from 'next/link'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, CalendarDays, Check, Clock3, ShieldCheck, X } from 'lucide-react'
 import { BrandLink } from '@/components/landing/site'
 import { PickleballLoader } from '@/components/ui/pickleball-loader'
+import { useToast } from '@/components/ui/toast-provider'
 import { getSupabaseClient } from '@/lib/supabase'
 
-type BookingStatusData = { booking_date: string; start_time: string; end_time: string; status: 'pending' | 'approved' | 'declined' | 'cancelled' | 'expired'; cancellation_reason: string | null; expires_at: string | null }
+type BookingStatusData = { booking_date: string; start_time: string; end_time: string; status: 'pending' | 'approved' | 'declined' | 'cancelled' | 'expired' | 'completed'; cancellation_reason: string | null; expires_at: string | null }
 
 const formatTime = (value: string) => {
   const [hoursText, minutes] = value.split(':')
@@ -18,22 +19,42 @@ const formatTime = (value: string) => {
 
 export function BookingStatus({ token }: { token: string }) {
   const supabase = getSupabaseClient()
+  const toast = useToast()
   const [booking, setBooking] = useState<BookingStatusData | null>(null)
   const [loading, setLoading] = useState(true)
   const [realtimeConnected, setRealtimeConnected] = useState(false)
   const [error, setError] = useState('')
+  const lastStatus = useRef<BookingStatusData['status'] | null>(null)
 
   const refresh = useCallback(async () => {
     if (!supabase) return
     const { data, error: queryError } = await supabase.rpc('get_booking_status', { p_access_token: token })
-    if (queryError) setError('Booking status is temporarily unavailable. Please try again later.')
+    if (queryError) {
+      setError('Booking status is temporarily unavailable. Please try again later.')
+      toast('error', 'Booking status is temporarily unavailable. Please try again later.')
+    }
     else {
       const row = (data ?? [])[0] as BookingStatusData | undefined
       setBooking(row ?? null)
       setError(row ? '' : 'No booking was found for this status link.')
+      if (row && lastStatus.current && lastStatus.current !== row.status) {
+        const message = row.status === 'approved'
+          ? 'Your booking has been approved.'
+          : row.status === 'completed'
+            ? 'Your session is complete.'
+            : row.status === 'expired'
+              ? 'Your request expired before staff could approve it.'
+              : row.status === 'declined'
+                ? 'Your booking request was declined.'
+                : row.status === 'cancelled'
+                  ? 'Your booking was cancelled.'
+                  : 'Your booking status has been updated.'
+        toast(row.status === 'approved' || row.status === 'completed' ? 'success' : 'info', message)
+      }
+      if (row) lastStatus.current = row.status
     }
     setLoading(false)
-  }, [supabase, token])
+  }, [supabase, token, toast])
 
   useEffect(() => {
     if (!supabase) {
@@ -66,7 +87,8 @@ export function BookingStatus({ token }: { token: string }) {
         approved: 'Your booking is approved.',
         declined: 'Your request was declined.',
         cancelled: 'This booking was cancelled.',
-        expired: 'Your booking hold expired.',
+        expired: 'Your request expired.',
+        completed: 'Your session is complete.',
       }[booking.status]
     : loading
       ? 'Checking your booking…'
@@ -78,18 +100,20 @@ export function BookingStatus({ token }: { token: string }) {
     : booking?.status === 'declined'
       ? 'Your request was declined. The time slot is available again on the booking page.'
       : booking?.status === 'expired'
-        ? 'The 15-minute hold expired before staff reviewed the request. The time slot is available again.'
-        : booking?.status === 'cancelled'
-          ? 'This booking was cancelled and its time slot is available again.'
-          : booking?.status === 'pending' && booking.expires_at === null
-            ? 'Your payment proof is awaiting staff review. The court time remains held while it is reviewed.'
-            : booking?.status === 'pending'
-              ? 'Staff are reviewing your request. Pending requests temporarily hold this time slot for 15 minutes.'
-              : loading
-                ? 'We’re checking the latest details for this private booking link.'
-                : notFound
-                  ? 'No booking matches this link. Check that you opened the complete URL or book a new session.'
-                  : 'Booking status is temporarily unavailable. Please try again later.'
+        ? 'The request was not approved in time, so it expired and the court is available again.'
+        : booking?.status === 'completed'
+          ? 'Your session has finished. Thanks for playing at RALLY 7.'
+          : booking?.status === 'cancelled'
+            ? 'This booking was cancelled and its time slot is available again.'
+            : booking?.status === 'pending' && booking.expires_at === null
+              ? 'Your payment proof is awaiting staff review. The court time remains held while it is reviewed.'
+              : booking?.status === 'pending'
+                ? 'Staff are reviewing your request. Pending requests temporarily hold this time slot for 15 minutes.'
+                : loading
+                  ? 'We’re checking the latest details for this private booking link.'
+                  : notFound
+                    ? 'No booking matches this link. Check that you opened the complete URL or book a new session.'
+                    : 'Booking status is temporarily unavailable. Please try again later.'
 
   return (
     <main className="booking-shell booking-status-page">
@@ -104,7 +128,7 @@ export function BookingStatus({ token }: { token: string }) {
         <section className="booking-status-card" aria-live="polite">
           <div className={`booking-status-state ${booking ? `is-${booking.status}` : ''}`}>
             {booking && <div className="booking-status-icon" aria-hidden="true">
-              {booking.status === 'pending' ? <Clock3 /> : booking.status === 'approved' ? <Check /> : <X />}
+              {booking.status === 'pending' || booking.status === 'expired' ? <Clock3 /> : booking.status === 'approved' || booking.status === 'completed' ? <Check /> : <X />}
             </div>}
             <span className="booking-status-kicker">{booking ? 'REQUEST STATUS' : loading ? 'PLEASE WAIT' : notFound ? 'LINK NOT FOUND' : 'TEMPORARY ISSUE'}</span>
             <h2>{statusHeading}</h2>

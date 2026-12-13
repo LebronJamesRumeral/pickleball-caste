@@ -4,10 +4,12 @@ import { FormEvent, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { CalendarCheck, Eye, EyeOff, LockKeyhole, Mail, ShieldCheck, Users } from 'lucide-react'
 import { PickleballLoader } from '@/components/ui/pickleball-loader'
+import { useToast } from '@/components/ui/toast-provider'
 import { getSupabaseClient } from '@/lib/supabase'
 
 export function AdminLogin() {
   const router = useRouter()
+  const toast = useToast()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -19,6 +21,7 @@ export function AdminLogin() {
     const supabase = getSupabaseClient()
     if (!supabase) {
       setError('Admin sign-in is not configured. Add the Supabase environment variables.')
+      toast('error', 'Admin sign-in is not configured. Check the Supabase environment variables.')
       return
     }
     setLoading(true)
@@ -27,6 +30,25 @@ export function AdminLogin() {
     setLoading(false)
     if (signInError) {
       setError(signInError.message)
+      toast('error', signInError.message)
+      return
+    }
+    const { data: userData, error: userError } = await supabase.auth.getUser()
+    if (userError || !userData.user) {
+      await supabase.auth.signOut()
+      setError('This account does not have admin access')
+      toast('error', 'This account does not have admin access')
+      return
+    }
+    const { data: profile, error: profileError } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', userData.user.id)
+      .maybeSingle()
+    if (profileError || profile?.role !== 'admin') {
+      await supabase.auth.signOut()
+      setError('This account does not have admin access')
+      toast('error', 'This account does not have admin access')
       return
     }
     router.replace('/admin')

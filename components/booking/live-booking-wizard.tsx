@@ -4,8 +4,8 @@ import Link from 'next/link'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { ArrowLeft, ArrowRight, CalendarDays, Check, Clock3, MapPin, Moon, QrCode, ShieldCheck, Upload } from 'lucide-react'
 import { BrandLink } from '@/components/landing/site'
-import { DemoPaymentQr } from '@/components/booking/demo-payment-qr'
 import { PickleballLoader } from '@/components/ui/pickleball-loader'
+import { useToast } from '@/components/ui/toast-provider'
 import { getSupabaseClient } from '@/lib/supabase'
 
 type Service = { id: string; name: string; duration_minutes: number; price: number }
@@ -14,6 +14,8 @@ type Availability = { booking_date: string; start_time: string; end_time: string
 type BookingFieldErrors = { name?: string; email?: string; phone?: string }
 
 const courts = Array.from({ length: 7 }, (_, index) => index + 1)
+const PAYMENT_QR_FALLBACK_SRC = '/payment-qr.png'
+const PAYMENT_QR_SRC = process.env.NEXT_PUBLIC_PAYMENT_QR_SRC?.trim() || PAYMENT_QR_FALLBACK_SRC
 const isValidEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())
 const isValidPhilippineMobile = (value: string) => /^(09\d{9}|\+639\d{9})$/.test(value.replace(/[\s-]/g, ''))
 const validateBookingDetails = (details: { name: string; email: string; phone: string }): BookingFieldErrors => ({
@@ -21,10 +23,22 @@ const validateBookingDetails = (details: { name: string; email: string; phone: s
   ...(!isValidEmail(details.email) ? { email: 'Enter a valid email address.' } : {}),
   ...(!isValidPhilippineMobile(details.phone) ? { phone: 'Enter a valid Philippine mobile number.' } : {}),
 })
-const todayKey = () => {
-  const today = new Date()
-  return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+const manilaDateAndHour = (date = new Date()) => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date)
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value ?? ''
+  return {
+    date: `${part('year')}-${part('month')}-${part('day')}`,
+    hour: Number(part('hour')),
+  }
 }
+const todayKey = () => manilaDateAndHour().date
 const dateFromKey = (value: string) => {
   const [year, month, day] = value.split('-').map(Number)
   return new Date(year, month - 1, day, 12)
@@ -85,6 +99,7 @@ function CalendarPicker({
 
 export function LiveBookingWizard() {
   const supabase = getSupabaseClient()
+  const toast = useToast()
   const [services, setServices] = useState<Service[]>([])
   const [hours, setHours] = useState<BusinessHours[]>([])
   const [blockedDates, setBlockedDates] = useState<Set<string>>(new Set())
@@ -109,6 +124,10 @@ export function LiveBookingWizard() {
   const [proofFile, setProofFile] = useState<File | null>(null)
   const [proofPreview, setProofPreview] = useState('')
   const [uploadedProofPath, setUploadedProofPath] = useState('')
+  const [paymentQrSrc, setPaymentQrSrc] = useState(PAYMENT_QR_SRC)
+  const [paymentQrUnavailable, setPaymentQrUnavailable] = useState(false)
+  const [clockNow, setClockNow] = useState(() => Date.now())
+  const firstRender = useRef(true)
 
   const selectedService = services.find((service) => service.id === serviceId)
   const selectedHours = hours.find((item) => item.day_of_week === dateFromKey(date).getDay())
@@ -116,6 +135,19 @@ export function LiveBookingWizard() {
   const closingHour = selectedHours ? Number(selectedHours.close_time.slice(0, 2)) : 24
   const selectedEnd = selectedHour === null ? null : selectedHour + durationHours
   const dateLabel = dateFromKey(date).toLocaleDateString('en-PH', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
+  const manilaNow = manilaDateAndHour(new Date(clockNow))
+
+  useEffect(() => {
+    let interval: number | undefined
+    const timeout = window.setTimeout(() => {
+      setClockNow(Date.now())
+      interval = window.setInterval(() => setClockNow(Date.now()), 60_000)
+    }, 60_000 - (Date.now() % 60_000))
+    return () => {
+      window.clearTimeout(timeout)
+      if (interval !== undefined) window.clearInterval(interval)
+    }
+  }, [])
 
   useEffect(() => {
     if (!proofFile) {
@@ -127,12 +159,21 @@ export function LiveBookingWizard() {
     return () => URL.revokeObjectURL(previewUrl)
   }, [proofFile])
 
+  useEffect(() => {
+    if (firstRender.current) {
+      firstRender.current = false
+      return
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [step])
+
   const loadAvailability = async (showLoading = false) => {
     if (!supabase) return
     if (showLoading) setAvailabilityLoading(true)
     const { data, error: queryError } = await supabase.rpc('get_public_availability', { p_date: date })
     if (queryError) {
       setError('Availability could not be loaded. Please try again.')
+      toast('error', 'Live availability could not be refreshed. Please try again.')
     } else {
       setAvailability((data ?? []) as Availability[])
       setError('')
@@ -180,26 +221,36 @@ export function LiveBookingWizard() {
         if (connected) void loadAvailability()
       })
     const refreshTimer = window.setInterval(() => { void loadAvailability() }, 20000)
-    return () => {
-      window.clearInterval(refreshTimer)
-      void supabase.removeChannel(channel)
-    }
+      const refreshWhenVisible = () => {
+        if (document.visibilityState === 'visible') void loadAvailability()
+      }
+      document.addEventListener('visibilitychange', refreshWhenVisible)
+      window.addEventListener('focus', refreshWhenVisible)
+      return () => {
+        window.clearInterval(refreshTimer)
+        document.removeEventListener('visibilitychange', refreshWhenVisible)
+        window.removeEventListener('focus', refreshWhenVisible)
+        void supabase.removeChannel(channel)
+      }
   }, [supabase, date, loading, selectedHours?.is_closed, blockedDates])
 
-  const availableCourtFor = (hour: number) => {
+  const availableCourtsFor = (hour: number) => {
     const start = hour * 60
     const end = (hour + durationHours) * 60
-    const statusForCourt = (court: number) => availability.some((item) =>
+    const requestedCourts = courtPreference === null ? courts : [courtPreference]
+    return requestedCourts.filter((court) => !availability.some((item) =>
       item.court_number === court &&
       timeMinutes(item.start_time) < end &&
       timeMinutes(item.end_time) > start,
-    )
-    if (courtPreference !== null) return statusForCourt(courtPreference) ? null : courtPreference
-    return courts.find((court) => !statusForCourt(court)) ?? null
+    ))
+  }
+
+  const availableCourtFor = (hour: number) => {
+    return availableCourtsFor(hour)[0] ?? null
   }
 
   const statusForHour = (hour: number): 'available' | 'pending' | 'booked' => {
-    if (availableCourtFor(hour) !== null) return 'available'
+    if (availableCourtsFor(hour).length > 0) return 'available'
     const start = hour * 60
     const end = (hour + durationHours) * 60
     const overlaps = availability.filter((item) =>
@@ -215,6 +266,22 @@ export function LiveBookingWizard() {
     (_, index) => openingHour + index,
   ), [openingHour, closingHour])
 
+  useEffect(() => {
+    if (selectedHour === null || (step !== 2 && step !== 3) || availabilityLoading) return
+    const isPast = date < manilaNow.date
+      || (date === manilaNow.date && selectedHour <= manilaNow.hour)
+    if (!isPast && availableCourtFor(selectedHour) !== null) return
+
+    setSelectedHour(null)
+    if (step === 3) setStep(2)
+    setError('That time was just taken. Please pick another.')
+    toast('info', 'That time is no longer available. Please choose another court or time.')
+  }, [availability, availabilityLoading, courtPreference, date, durationHours, manilaNow.date, manilaNow.hour, selectedHour, step, toast])
+
+  const friendlyBookingError = (message: string) => message.includes('This booking is locked')
+    ? 'This session has ended, so the booking can no longer be changed.'
+    : message
+
   const submitBooking = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const validationErrors = validateBookingDetails(customer)
@@ -223,7 +290,8 @@ export function LiveBookingWizard() {
     if (!supabase || !selectedService || selectedHour === null || bookingSubmissionInFlight.current) return
     const assignedCourtNumber = availableCourtFor(selectedHour)
     if (assignedCourtNumber === null) {
-      setError('This slot was just taken, please pick another time.')
+      setError('That time was just taken. Please pick another.')
+      toast('error', 'That court was just taken. Please choose an available court or time.')
       await loadAvailability(true)
       setStep(2)
       return
@@ -249,21 +317,28 @@ export function LiveBookingWizard() {
     if (insertError) {
       const conflict = insertError.code === '23P01'
       const duplicate = insertError.code === '23505'
-      setError(conflict
-        ? 'This slot was just taken, please pick another time.'
-        : duplicate ? 'A booking request already exists for this time. Please check your booking status or choose another time.'
-          : insertError.message.includes('future') ? 'Choose a future date and time.'
-          : insertError.message.includes('blocked') ? 'This date is unavailable. Please choose another date.'
-            : `Your request could not be submitted: ${insertError.message}`)
-      if (conflict) {
+      if (conflict || duplicate) {
+        setSelectedHour(null)
         setStep(2)
         await loadAvailability(true)
+        const message = conflict
+          ? 'Another customer just booked that court and time. Your request was not submitted. Please choose an available court or time.'
+          : 'A booking request already exists for this time. Your request was not submitted. Check your booking status or choose another time.'
+        setError(message)
+        toast('error', message)
+      } else {
+        const message = insertError.message.includes('future') ? 'Choose a future date and time.'
+          : insertError.message.includes('blocked') ? 'This date is unavailable. Please choose another date.'
+            : `Your request could not be submitted: ${friendlyBookingError(insertError.message)}`
+        setError(message)
+        toast('error', message)
       }
       return
     }
     setAssignedCourt(assignedCourtNumber)
     setStatusToken(token)
     setStep(4)
+    toast('success', 'Your booking request was submitted successfully.')
   }
 
   const selectProofFile = (file: File | undefined) => {
@@ -300,6 +375,7 @@ export function LiveBookingWizard() {
       if (uploadError) {
         setSubmitting(false)
         setError(`The proof image could not be uploaded: ${uploadError.message}`)
+        toast('error', `The proof image could not be uploaded: ${uploadError.message}`)
         return
       }
       setUploadedProofPath(storagePath)
@@ -312,10 +388,18 @@ export function LiveBookingWizard() {
     })
     setSubmitting(false)
     if (proofError) {
-      setError(`The proof image could not be submitted: ${proofError.message}`)
+      const cleanup = await supabase.storage.from('payment-proofs').remove([storagePath])
+      setUploadedProofPath('')
+      const friendlyError = friendlyBookingError(proofError.message)
+      const retryMessage = cleanup.error
+        ? `The proof could not be submitted: ${friendlyError} Please retry; the uploaded file may need to be removed by staff.`
+        : `The proof could not be submitted: ${friendlyError} The uploaded file was removed. Please retry.`
+      setError(retryMessage)
+      toast('error', retryMessage)
       return
     }
     setStep(5)
+    toast('success', 'Payment proof submitted. Staff will review your request.')
   }
 
   if (!supabase) {
@@ -346,7 +430,7 @@ export function LiveBookingWizard() {
                   <div><span className="mini-label">OPENING HOURS</span><strong>{selectedHours && !selectedHours.is_closed ? `${timeLabel(openingHour)} — ${timeLabel(closingHour)}` : 'Closed'}</strong></div>
                   <span><i className="available-dot" /> Available <i className="pending-dot" /> Pending <i className="booked-dot" /> Booked</span>
                 </div>
-                <p className="availability-caption">Showing start times for {durationHours} {durationHours === 1 ? 'hour' : 'hours'} on {dateFromKey(date).toLocaleDateString('en-PH', { month: 'short', day: 'numeric' })}.</p>
+                <p className="availability-caption">Showing start times for {durationHours} {durationHours === 1 ? 'hour' : 'hours'} on {dateFromKey(date).toLocaleDateString('en-PH', { month: 'short', day: 'numeric' })}. Court numbers under each time show which courts are free for the full selected duration.</p>
                 {availabilityLoading && <PickleballLoader variant="section" message="Loading live availability…" />}
                 {connectionMessage && <p className="availability-warning" role="status">{connectionMessage}</p>}
                 {error && <p className="availability-error" role="alert">{error}</p>}
@@ -357,19 +441,29 @@ export function LiveBookingWizard() {
                     : <div className="slots-grid" role="group" aria-label="Court start times">
                       {slots.map((hour) => {
                         const status = statusForHour(hour)
+                        const availableCourts = availableCourtsFor(hour)
                         const closing = hour + durationHours > closingHour
-                        const past = date === todayKey() && hour <= new Date().getHours()
+                        const past = date < manilaNow.date || (date === manilaNow.date && hour <= manilaNow.hour)
                         const disabled = closing || past || status !== 'available' || availabilityLoading || Boolean(error)
+                        const availabilityLabel = closing
+                          ? 'Outside hours'
+                          : past
+                            ? 'Past time'
+                            : availabilityLoading
+                              ? 'Checking…'
+                              : availableCourts.length > 0
+                                ? `${courtPreference === null ? 'Courts' : 'Court'} ${availableCourts.join(', ')}`
+                                : status === 'pending' ? 'Pending approval' : 'Booked'
                         return (
-                          <button key={hour} type="button" className={`${selectedHour === hour ? 'slot-selected' : ''} ${status !== 'available' ? `slot-${status}` : ''} ${hour >= 18 ? 'night-slot' : ''}`} onClick={() => { setSelectedHour(hour); setError('') }} disabled={disabled} title={closing ? 'This session would run past closing time.' : status === 'pending' ? 'A request is awaiting confirmation.' : status === 'booked' ? 'This time is booked.' : `Court time available${hour >= 18 ? ' for night play' : ''}`} aria-label={`${timeLabel(hour)} start, ${status}${past ? ', in the past' : ''}`} aria-pressed={selectedHour === hour}>
+                          <button key={hour} type="button" className={`${selectedHour === hour ? 'slot-selected' : ''} ${status !== 'available' ? `slot-${status}` : ''} ${hour >= 18 ? 'night-slot' : ''}`} onClick={() => { setSelectedHour(hour); setError('') }} disabled={disabled} title={closing ? 'This session would run past closing time.' : status === 'pending' ? 'A request is awaiting confirmation.' : status === 'booked' ? 'This time is booked.' : `Available on ${availableCourts.map((court) => `Court ${court}`).join(', ')}${hour >= 18 ? ' for night play' : ''}`} aria-label={`${timeLabel(hour)} start, ${availabilityLabel}${past ? ', in the past' : ''}`} aria-pressed={selectedHour === hour}>
                             {hour >= 18 && <span className="night-play" aria-label="Night play"><Moon aria-hidden="true" /></span>}
                             {timeLabel(hour)}
-                            {status === 'pending' && <small>Pending</small>}
+                            <small className="slot-availability">{availabilityLabel}</small>
                           </button>
                         )
                       })}
                     </div>}
-                <p className="availability-caption">Pending requests temporarily hold the slot while staff review them. If a request is declined, the time opens again automatically.</p>
+                <p className="availability-caption">Pending requests temporarily hold their specific court for the entire booking duration, just like approved bookings. If declined, that court opens again automatically.</p>
                 <p className="closing-note"><Clock3 aria-hidden="true" /> We close at <strong>{timeLabel(closingHour)}.</strong></p>
                 <div className="wizard-actions">
                   <button type="button" className="button button-outline" onClick={() => setStep(1)}><ArrowLeft aria-hidden="true" /> Back</button>
@@ -433,16 +527,31 @@ export function LiveBookingWizard() {
                   <div>
                     <span className="section-kicker">04 / PAYMENT</span>
                     <h2>Complete your payment.</h2>
-                    <p>Scan the demo QR, then upload your payment proof for staff verification.</p>
+                    <p>Scan the QR, then upload your payment proof for staff verification.</p>
                   </div>
                 </div>
                 <div className="payment-qr-panel">
-                  <span className="payment-qr-label"><QrCode aria-hidden="true" /> DEMO QR PAYMENT</span>
-                  <DemoPaymentQr
-                    reference={`R7-${statusToken.slice(0, 8).toUpperCase()}`}
-                    amount={selectedService ? selectedService.price * durationHours : 0}
-                  />
-                  <span className="payment-qr-caption">DEMO QR · DO NOT SEND REAL MONEY</span>
+                  <span className="payment-qr-label"><QrCode aria-hidden="true" /> PAYMENT QR</span>
+                  <div className="payment-qr-image">
+                    {paymentQrUnavailable ? (
+                      <p className="availability-error" role="alert">Payment QR not available, contact the venue.</p>
+                    ) : (
+                      <img
+                        src={paymentQrSrc}
+                        alt="Payment QR code"
+                        width={240}
+                        height={240}
+                        onError={() => {
+                          if (paymentQrSrc !== PAYMENT_QR_FALLBACK_SRC) {
+                            setPaymentQrSrc(PAYMENT_QR_FALLBACK_SRC)
+                          } else {
+                            setPaymentQrUnavailable(true)
+                          }
+                        }}
+                      />
+                    )}
+                  </div>
+                  <span className="payment-qr-caption">SCAN TO PAY</span>
                   <span className="payment-amount-label">AMOUNT DUE</span>
                   <strong className="payment-amount">{selectedService ? priceLabel(selectedService.price * durationHours) : '—'}</strong>
                   <span className="payment-qr-brand">RALLY 7 · COURT RESERVATION</span>
