@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react'
 import type { Metadata, Viewport } from 'next'
 import { brandColors } from '@/lib/mock-data'
 import { ToastProvider } from '@/components/ui/toast-provider'
+import { ForcedPasswordChange } from '@/components/auth/forced-password-change'
 import { Inter, Poppins } from 'next/font/google'
 import './globals.css'
 const inter=Inter({subsets:['latin'],variable:'--font-inter'})
@@ -38,4 +39,4 @@ const brandStyle={
   '--glow-pink':`rgba(${colorToRgb(brandColors.pink)},0.35)`,
   '--glow-green':`rgba(${colorToRgb(brandColors.green)},0.3)`,
 } as CSSProperties
-export default function RootLayout({children}:{children:React.ReactNode}){return <html lang="en" style={brandStyle}><body className={`${inter.variable} ${poppins.variable} antialiased`}><ToastProvider>{children}{process.env.NODE_ENV==='production'&&<Analytics/>}</ToastProvider></body></html>}
+export default function RootLayout({children}:{children:React.ReactNode}){return <html lang="en" style={brandStyle}><body className={`${inter.variable} ${poppins.variable} antialiased`}><ToastProvider>{children}<ForcedPasswordChange/>{process.env.NODE_ENV==='production'&&<Analytics/>}</ToastProvider></body></html>}

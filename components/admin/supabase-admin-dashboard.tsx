@@ -9,7 +9,7 @@ import { PickleballLoader } from '@/components/ui/pickleball-loader'
 import { useToast } from '@/components/ui/toast-provider'
 import { getSupabaseClient } from '@/lib/supabase'
 
-type BookingStatus = 'pending' | 'approved' | 'declined' | 'cancelled' | 'expired' | 'completed'
+type BookingStatus = 'awaiting_payment' | 'pending' | 'approved' | 'declined' | 'cancelled' | 'expired' | 'completed'
 type BookingRow = {
   id: string
   customer_name: string
@@ -22,6 +22,8 @@ type BookingRow = {
   notes: string
   court_number: number
   service_id: string
+  service_name_used: string
+  service_unit_price_used: number
   service_name: string
   price: number
   quoted_amount: number
@@ -29,7 +31,7 @@ type BookingRow = {
   payment_status: 'proof_submitted' | 'verified' | 'rejected' | null
   proof_path: string | null
 }
-type ServiceRow = { id: string; name: string; price: number }
+type ServiceRow = { id: string; name: string }
 type PaymentRow = { id: string; booking_id: string; status: BookingRow['payment_status'] }
 type ProofRow = { payment_id: string; storage_path: string }
 type Action = { booking: BookingRow; mode: 'approve' | 'decline' | 'cancel' | 'reschedule' }
@@ -37,7 +39,7 @@ type AuditLogRow = {
   id: number
   actor_id: string | null
   actor_type: 'customer' | 'admin' | 'system'
-  entity_type: 'booking' | 'court' | 'payment'
+  entity_type: 'booking' | 'court' | 'payment' | 'account' | 'role' | 'service'
   entity_id: string
   action: string
   details: Record<string, unknown>
@@ -67,7 +69,7 @@ const bookingLockTime = (booking: Pick<BookingRow, 'booking_date' | 'end_time'>)
 const priceLabel = (value: number) => `₱${Number(value).toLocaleString('en-PH')}`
 const friendlyBookingError = (message: string) => message.includes('This booking is locked')
   ? 'This booking is locked because the session has ended. No changes were saved.'
-  : message
+  : 'Could not save this booking. Please try again.'
 const auditActionLabel = (action: string) => ({
   booking_submitted: 'Booking submitted',
   booking_status_changed: 'Booking status changed',
@@ -77,6 +79,16 @@ const auditActionLabel = (action: string) => ({
   payment_verified: 'Payment verified',
   payment_rejected: 'Payment rejected',
   payment_proof_resubmitted: 'Payment proof resubmitted',
+  account_created: 'Account created',
+  account_updated: 'Account updated',
+  account_role_changed: 'Account role changed',
+  account_disabled: 'Account disabled',
+  account_enabled: 'Account enabled',
+  password_reset_requested: 'Password reset requested',
+  password_changed: 'Password changed',
+  role_created: 'Role created',
+  role_updated: 'Role updated',
+  role_deleted: 'Role deleted',
 }[action] ?? action.replaceAll('_', ' '))
 const auditDetailLabel = (key: string) => key
   .split('_')
@@ -156,13 +168,14 @@ export function SupabaseAdminDashboard() {
   const loadBookings = useCallback(async () => {
     if (!supabase) return
     const [bookingResult, serviceResult, paymentResult, proofResult] = await Promise.all([
-      supabase.from('bookings').select('id,customer_name,customer_email,customer_phone,booking_date,start_time,end_time,status,cancellation_reason,notes,court_number,service_id,quoted_amount').order('booking_date', { ascending: false }).order('start_time'),
-      supabase.from('services').select('id,name,price'),
+      supabase.from('bookings').select('id,customer_name,customer_email,customer_phone,booking_date,start_time,end_time,status,cancellation_reason,notes,court_number,service_id,service_name_used,quoted_amount,service_unit_price_used,role_key_used,role_name_used,role_discount_percent').order('booking_date', { ascending: false }).order('start_time'),
+      supabase.from('services').select('id,name'),
       supabase.from('booking_payments').select('id,booking_id,status'),
       supabase.from('booking_payment_proofs').select('payment_id,storage_path'),
     ])
     if (bookingResult.error || serviceResult.error || paymentResult.error || proofResult.error) {
-      const message = `Bookings could not be loaded: ${bookingResult.error?.message ?? serviceResult.error?.message ?? paymentResult.error?.message ?? proofResult.error?.message}`
+      console.error('Could not load booking information:', bookingResult.error ?? serviceResult.error ?? paymentResult.error ?? proofResult.error)
+      const message = 'Bookings could not be loaded. Please try again.'
       setError(message)
       toast('error', message)
       setLoading(false)
@@ -171,18 +184,25 @@ export function SupabaseAdminDashboard() {
     const serviceMap = new Map(((serviceResult.data ?? []) as ServiceRow[]).map((service) => [service.id, service]))
     const paymentMap = new Map(((paymentResult.data ?? []) as PaymentRow[]).map((payment) => [payment.booking_id, payment]))
     const proofMap = new Map(((proofResult.data ?? []) as ProofRow[]).map((proof) => [proof.payment_id, proof]))
-    setBookings(((bookingResult.data ?? []) as Omit<BookingRow, 'service_name' | 'price' | 'payment_id' | 'payment_status' | 'proof_path'>[]).map((booking) => {
+    const mappedBookings = ((bookingResult.data ?? []) as Omit<BookingRow, 'service_name' | 'price' | 'payment_id' | 'payment_status' | 'proof_path'>[]).map((booking) => {
       const payment = paymentMap.get(booking.id)
       const proof = payment ? proofMap.get(payment.id) : undefined
+      const quotedAmount = Number(booking.quoted_amount)
+      const storedUnitPrice = Number(booking.service_unit_price_used)
+      const durationHours = (timeAsMinutes(booking.end_time) - timeAsMinutes(booking.start_time)) / 60
       return {
       ...booking,
-      service_name: serviceMap.get(booking.service_id)?.name ?? 'Unknown service',
-      price: serviceMap.get(booking.service_id)?.price ?? 0,
-      quoted_amount: Number(booking.quoted_amount),
+      service_name: booking.service_name_used || serviceMap.get(booking.service_id)?.name || 'Unknown service',
+      price: storedUnitPrice || (quotedAmount > 0 && durationHours > 0 ? quotedAmount / durationHours : 0),
+      quoted_amount: quotedAmount,
       payment_id: payment?.id ?? null,
       payment_status: payment?.status ?? null,
       proof_path: proof?.storage_path ?? null,
-    }}))
+    }})
+    setBookings(mappedBookings.filter((booking) =>
+      booking.status !== 'awaiting_payment'
+      && !(booking.status === 'pending' && (!booking.payment_id || !booking.proof_path)),
+    ))
     setError('')
     setLoading(false)
   }, [supabase, toast])
@@ -198,7 +218,8 @@ export function SupabaseAdminDashboard() {
       .limit(100)
     setAuditLoading(false)
     if (auditQueryError) {
-      setAuditError(`Audit logs could not be loaded: ${auditQueryError.message}`)
+      console.error('Could not load audit logs:', auditQueryError)
+      setAuditError('Audit logs could not be loaded. Please try again.')
       return
     }
     setAuditLogs((data ?? []) as AuditLogRow[])
@@ -206,7 +227,7 @@ export function SupabaseAdminDashboard() {
 
   useEffect(() => {
     if (!supabase) {
-      setError('Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to enable the admin dashboard.')
+      setError('The admin portal is temporarily unavailable. Please try again later.')
       setLoading(false)
       return
     }
@@ -221,19 +242,20 @@ export function SupabaseAdminDashboard() {
       const { data: profile, error: profileError } = await supabase.from('profiles').select('role').eq('id', userData.user.id).maybeSingle()
       if (!active) return
       if (profileError) {
-        setError(`Could not verify the administrator profile for ${userData.user.email ?? userData.user.id}: ${profileError.message}`)
+        console.error('Could not verify the administrator profile:', profileError)
+        setError('Could not verify administrator access. Please sign in again.')
         setLoading(false)
         await supabase.auth.signOut()
         return
       }
       if (!profile) {
-        setError(`No profile matches ${userData.user.email ?? 'the signed-in user'}. The profile ID must match this Supabase Auth user ID: ${userData.user.id}.`)
+        setError('This account is not set up for staff access. Please contact an administrator.')
         setLoading(false)
         await supabase.auth.signOut()
         return
       }
       if (profile.role !== 'admin') {
-        setError(`The profile for ${userData.user.email ?? 'the signed-in user'} has role "${profile.role}", not "admin".`)
+        setError('This account does not have administrator access.')
         setLoading(false)
         await supabase.auth.signOut()
         return
@@ -245,7 +267,10 @@ export function SupabaseAdminDashboard() {
     void authorize()
     const channel = supabase.channel('admin-bookings')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'bookings' }, () => { void loadBookings() })
-      .subscribe()
+    if (isAuditView) {
+      channel.on('postgres_changes', { event: '*', schema: 'public', table: 'audit_logs' }, () => { void loadAuditLogs() })
+    }
+    channel.subscribe()
     return () => {
       active = false
       void supabase.removeChannel(channel)
@@ -367,10 +392,11 @@ export function SupabaseAdminDashboard() {
       .maybeSingle()
     setSavingPaymentId(null)
     if (paymentError || !data) {
-      const message = paymentError?.message ?? 'This payment proof has already been reviewed.'
+      if (paymentError) console.error('Could not update payment status:', paymentError)
+      const message = paymentError ? 'Could not update payment status. Please try again.' : 'This payment proof has already been reviewed.'
       await loadBookings()
-      setError(friendlyBookingError(message))
-      toast('error', friendlyBookingError(message))
+      setError(message)
+      toast('error', message)
       return
     }
     await loadBookings()
@@ -382,8 +408,9 @@ export function SupabaseAdminDashboard() {
     const { error: emailError } = await supabase.functions.invoke('send-booking-confirmation', {
       body: { bookingId },
     })
+    if (emailError) console.error('Could not send booking receipt email:', emailError)
     setNotice(emailError
-      ? 'Booking approved, but the receipt email could not be sent. Check the email function setup.'
+      ? 'Booking approved, but the receipt email could not be sent. Please try again later.'
       : 'Booking approved and receipt email sent.')
     toast(emailError ? 'info' : 'success', emailError
       ? 'Booking approved, but its receipt email could not be sent.'
@@ -415,6 +442,7 @@ export function SupabaseAdminDashboard() {
     setSaving(false)
     if (updateError) {
       const conflict = updateError.code === '23P01' || updateError.code === '23505'
+      if (!conflict) console.error('Could not update the booking:', updateError)
       const message = conflict ? 'That time was just taken or duplicates another request. Choose another slot.' : friendlyBookingError(updateError.message)
       setError(message)
       toast('error', message)
@@ -431,7 +459,8 @@ export function SupabaseAdminDashboard() {
         body: { bookingId: approvedBookingId },
       })
       if (emailError) {
-        setNotice('Booking approved, but the receipt email could not be sent. Check the email function setup.')
+        console.error('Could not send booking receipt email:', emailError)
+        setNotice('Booking approved, but the receipt email could not be sent. Please try again later.')
         toast('info', 'Booking approved, but its receipt email could not be sent.')
       } else {
         setNotice('Booking approved and receipt email sent.')
@@ -462,9 +491,9 @@ export function SupabaseAdminDashboard() {
   if (!authorized) return <main className="admin-page"><section className="admin-content">{loading ? <PickleballLoader variant="section" message="Checking staff access…" /> : <div className="admin-empty">{error}</div>}</section></main>
 
   return (
-    <AdminShell activeNav={isAuditView ? 'audit-logs' : isConfirmationsView ? 'confirmations' : 'bookings'} subtitle={formatDate(todayKey())} statusLabel="SUPABASE LIVE" onSignOut={signOut}>
+    <AdminShell activeNav={isAuditView ? 'audit-logs' : isConfirmationsView ? 'confirmations' : 'bookings'} subtitle={formatDate(todayKey())} statusLabel="LIVE" onSignOut={signOut}>
         <div className="admin-content">
-          <div className="admin-heading"><div><div className="section-kicker">{isAuditView ? 'SYSTEM HISTORY' : isConfirmationsView ? 'PAYMENT REVIEW' : `COURT OPERATIONS · ${formatDate(todayKey()).toUpperCase()}`}</div><h1>{isAuditView ? <>Audit <em>logs.</em></> : isConfirmationsView ? <>Review <em>confirmations.</em></> : <>Manage <em>bookings.</em></>}</h1><p>{isAuditView ? 'Review administrative and system activity across bookings, payments, and courts.' : isConfirmationsView ? 'Review bookings awaiting payment-proof approval.' : 'Review and update customer requests. Status changes update public availability live.'}</p></div>{!isAuditView && <button type="button" className="button button-outline export-button" onClick={exportBookings}><ArrowDownToLine aria-hidden="true" /> Export CSV</button>}</div>
+          <div className="admin-heading"><div><div className="section-kicker">{isAuditView ? 'SYSTEM HISTORY' : isConfirmationsView ? 'PAYMENT REVIEW' : `COURT OPERATIONS · ${formatDate(todayKey()).toUpperCase()}`}</div><h1>{isAuditView ? <>Audit <em>logs.</em></> : isConfirmationsView ? <>Review <em>confirmations.</em></> : <>Manage <em>bookings.</em></>}</h1><p>{isAuditView ? 'Review administrative and system activity across accounts, roles, bookings, payments, and courts.' : isConfirmationsView ? 'Review bookings awaiting payment-proof approval.' : 'Review and update customer requests. Status changes update public availability live.'}</p></div>{!isAuditView && <button type="button" className="button button-outline export-button" onClick={exportBookings}><ArrowDownToLine aria-hidden="true" /> Export CSV</button>}</div>
           {!isAuditView && <>
             <PaymentReviewQueue
               bookings={paymentReviews}
@@ -493,11 +522,11 @@ export function SupabaseAdminDashboard() {
                   return (
                     <article key={log.id}>
                       <span className={`audit-icon audit-icon-${log.entity_type}`} aria-hidden="true">
-                        {log.entity_type === 'booking' ? <CalendarDays /> : log.entity_type === 'payment' ? <ShieldCheck /> : <MapPin />}
+                        {log.entity_type === 'booking' ? <CalendarDays /> : log.entity_type === 'payment' || log.entity_type === 'role' ? <ShieldCheck /> : log.entity_type === 'account' ? <Users /> : <MapPin />}
                       </span>
                       <div className="audit-event-content">
                         <div className="audit-event-heading">
-                          <strong>{log.entity_type === 'booking' ? 'Booking activity' : log.entity_type === 'payment' ? 'Payment activity' : 'Court activity'}</strong>
+                          <strong>{log.entity_type === 'booking' ? 'Booking activity' : log.entity_type === 'payment' ? 'Payment activity' : log.entity_type === 'account' ? 'Account activity' : log.entity_type === 'role' ? 'Role activity' : 'Court activity'}</strong>
                           <span className={`audit-action-chip ${actionTone}`}>{auditActionLabel(log.action)}</span>
                         </div>
                         <div className="audit-event-meta">
@@ -550,7 +579,7 @@ export function SupabaseAdminDashboard() {
               </div>
             </nav>
           )}
-          <p className="admin-footnote"><ShieldCheck aria-hidden="true" /> Admin-only access enforced by Supabase Auth and row-level security.</p>
+          <p className="admin-footnote"><ShieldCheck aria-hidden="true" /> Administrator access only.</p>
         </div>
       {action && (
         <div className="booking-review-backdrop admin-action-backdrop" onMouseDown={(event) => {

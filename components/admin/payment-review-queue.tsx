@@ -83,6 +83,7 @@ export function PaymentReviewQueue({
       .createSignedUrl(booking.proofPath, 300)
     setLoadingPaymentId(null)
     if (signedUrlError) {
+      console.error('Could not load the payment proof image:', signedUrlError)
       setError('The private proof image could not be loaded.')
       toast('error', 'The private proof image could not be loaded.')
       return

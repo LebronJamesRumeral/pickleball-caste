@@ -20,8 +20,8 @@ export function AdminLogin() {
     event.preventDefault()
     const supabase = getSupabaseClient()
     if (!supabase) {
-      setError('Admin sign-in is not configured. Add the Supabase environment variables.')
-      toast('error', 'Admin sign-in is not configured. Check the Supabase environment variables.')
+      setError('Staff sign-in is temporarily unavailable. Please try again later.')
+      toast('error', 'Staff sign-in is temporarily unavailable. Please try again later.')
       return
     }
     setLoading(true)
@@ -29,15 +29,17 @@ export function AdminLogin() {
     const { error: signInError } = await supabase.auth.signInWithPassword({ email, password })
     setLoading(false)
     if (signInError) {
-      setError(signInError.message)
-      toast('error', signInError.message)
+      console.error('Staff sign-in failed:', signInError)
+      setError('Could not sign in with those details. Check your email and password.')
+      toast('error', 'Could not sign in with those details. Check your email and password.')
       return
     }
     const { data: userData, error: userError } = await supabase.auth.getUser()
     if (userError || !userData.user) {
+      if (userError) console.error('Could not verify the staff account:', userError)
       await supabase.auth.signOut()
-      setError('This account does not have admin access')
-      toast('error', 'This account does not have admin access')
+      setError('This account does not have administrator access.')
+      toast('error', 'This account does not have administrator access.')
       return
     }
     const { data: profile, error: profileError } = await supabase
@@ -46,9 +48,10 @@ export function AdminLogin() {
       .eq('id', userData.user.id)
       .maybeSingle()
     if (profileError || profile?.role !== 'admin') {
+      if (profileError) console.error('Could not check staff access:', profileError)
       await supabase.auth.signOut()
-      setError('This account does not have admin access')
-      toast('error', 'This account does not have admin access')
+      setError('This account does not have administrator access.')
+      toast('error', 'This account does not have administrator access.')
       return
     }
     router.replace('/admin')

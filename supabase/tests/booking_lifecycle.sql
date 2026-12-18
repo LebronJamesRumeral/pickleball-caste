@@ -45,6 +45,7 @@ begin
       ('started-session', 5::smallint),
       ('approval-after-lock', 6::smallint),
       ('unpaid-hold', 1::smallint),
+      ('awaiting-payment-hold', 6::smallint),
       ('midnight-session', 7::smallint),
       ('declined-terminal', 2::smallint),
       ('cancelled-terminal', 3::smallint)
@@ -53,18 +54,31 @@ begin
     future_date := local_now::date + 30 + (select count(*)::integer from lifecycle_test_bookings);
     insert into public.bookings (
       customer_name, customer_email, customer_phone, service_id, court_number,
-      booking_date, start_time, end_time, notes
+      booking_date, start_time, end_time, notes, status
     )
     values (
       'Lifecycle Test', fixture.test_name || '@example.test',
       '09' || lpad((100000000 + (select count(*) from lifecycle_test_bookings))::text, 9, '0'),
-      service_key, fixture.court_number, future_date, time '07:00', time '08:00', ''
+      service_key, fixture.court_number, future_date, time '07:00', time '08:00', '',
+      case when fixture.test_name = 'awaiting-payment-hold'
+        then 'awaiting_payment'::public.booking_status
+        else 'pending'::public.booking_status
+      end
     )
     returning id into booking_key;
 
     insert into lifecycle_test_bookings (test_name, booking_id)
     values (fixture.test_name, booking_key);
   end loop;
+
+  if exists (
+    select 1 from public.audit_logs
+    where entity_type = 'booking'
+      and entity_id = (select booking_id::text from lifecycle_test_bookings where test_name = 'awaiting-payment-hold')
+      and action = 'booking_submitted'
+  ) then
+    raise exception 'An unpaid booking hold must not be audited as a submitted request';
+  end if;
 
   update public.bookings
   set status = 'approved'
@@ -120,9 +134,27 @@ begin
   set booking_date = local_now::date - 2, start_time = time '23:00', end_time = time '24:00'
   where id = (select booking_id from lifecycle_test_bookings where test_name = 'midnight-session');
 
+  if not exists (
+    select 1
+    from public.get_public_availability((
+      select booking_date from public.bookings
+      where id = (select booking_id from lifecycle_test_bookings where test_name = 'awaiting-payment-hold')
+    )) as availability
+    where availability.status = 'awaiting_payment'
+      and availability.court_number = (
+        select court_number from public.bookings
+        where id = (select booking_id from lifecycle_test_bookings where test_name = 'awaiting-payment-hold')
+      )
+  ) then
+    raise exception 'An awaiting-payment booking must reserve its court while the hold is active';
+  end if;
+
   update public.bookings
   set expires_at = now() - interval '1 minute'
-  where id = (select booking_id from lifecycle_test_bookings where test_name = 'unpaid-hold');
+  where id in (
+    select booking_id from lifecycle_test_bookings
+    where test_name in ('unpaid-hold', 'awaiting-payment-hold')
+  );
 
   alter table public.bookings enable trigger zz_bookings_validate;
 
@@ -170,6 +202,11 @@ begin
     select booking_id from lifecycle_test_bookings where test_name = 'unpaid-hold'
   )) <> 'expired' then
     raise exception 'The existing 15-minute unpaid hold expiry stopped working';
+  end if;
+  if (select status from public.bookings where id = (
+    select booking_id from lifecycle_test_bookings where test_name = 'awaiting-payment-hold'
+  )) <> 'expired' then
+    raise exception 'An awaiting-payment booking must expire when its payment window ends';
   end if;
 
   closed_rows := public.close_past_bookings();

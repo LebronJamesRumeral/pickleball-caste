@@ -2,13 +2,14 @@
 
 import type { ReactNode } from 'react'
 import Link from 'next/link'
-import { CalendarDays, LogOut, ScrollText, ShieldCheck, Tag } from 'lucide-react'
+import { CalendarDays, LogOut, ScrollText, ShieldCheck, Tag, Users } from 'lucide-react'
 import { BrandLink } from '@/components/landing/site'
 
-export type AdminNavItem = 'bookings' | 'confirmations' | 'pricing' | 'audit-logs'
+export type AdminNavItem = 'bookings' | 'accounts' | 'confirmations' | 'pricing' | 'audit-logs'
 
 const navigation: { id: AdminNavItem; label: string; href: string; Icon: typeof CalendarDays }[] = [
   { id: 'bookings', label: 'Bookings', href: '/admin', Icon: CalendarDays },
+  { id: 'accounts', label: 'Accounts', href: '/admin/accounts', Icon: Users },
   { id: 'confirmations', label: 'Confirmations', href: '/admin/confirmations', Icon: ShieldCheck },
   { id: 'pricing', label: 'Pricing', href: '/admin/pricing', Icon: Tag },
   { id: 'audit-logs', label: 'Audit logs', href: '/admin/audit-logs', Icon: ScrollText },
@@ -17,7 +18,7 @@ const navigation: { id: AdminNavItem; label: string; href: string; Icon: typeof 
 export function AdminShell({
   activeNav,
   subtitle,
-  statusLabel = 'SUPABASE',
+  statusLabel = 'LIVE',
   onSignOut,
   children,
 }: {

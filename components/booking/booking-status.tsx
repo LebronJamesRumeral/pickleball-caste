@@ -8,7 +8,7 @@ import { PickleballLoader } from '@/components/ui/pickleball-loader'
 import { useToast } from '@/components/ui/toast-provider'
 import { getSupabaseClient } from '@/lib/supabase'
 
-type BookingStatusData = { booking_date: string; start_time: string; end_time: string; status: 'pending' | 'approved' | 'declined' | 'cancelled' | 'expired' | 'completed'; cancellation_reason: string | null; expires_at: string | null }
+type BookingStatusData = { booking_date: string; start_time: string; end_time: string; status: 'awaiting_payment' | 'pending' | 'approved' | 'declined' | 'cancelled' | 'expired' | 'completed'; cancellation_reason: string | null; expires_at: string | null }
 
 const formatTime = (value: string) => {
   const [hoursText, minutes] = value.split(':')
@@ -83,6 +83,7 @@ export function BookingStatus({ token }: { token: string }) {
   const notFound = !loading && !booking && error === 'No booking was found for this status link.'
   const statusHeading = booking
     ? {
+        awaiting_payment: 'Finish your payment.',
         pending: 'Your request is pending.',
         approved: 'Your booking is approved.',
         declined: 'Your request was declined.',
@@ -105,15 +106,17 @@ export function BookingStatus({ token }: { token: string }) {
           ? 'Your session has finished. Thanks for playing at RALLY 7.'
           : booking?.status === 'cancelled'
             ? 'This booking was cancelled and its time slot is available again.'
-            : booking?.status === 'pending' && booking.expires_at === null
-              ? 'Your payment proof is awaiting staff review. The court time remains held while it is reviewed.'
-              : booking?.status === 'pending'
-                ? 'Staff are reviewing your request. Pending requests temporarily hold this time slot for 15 minutes.'
-                : loading
-                  ? 'We’re checking the latest details for this private booking link.'
-                  : notFound
-                    ? 'No booking matches this link. Check that you opened the complete URL or book a new session.'
-                    : 'Booking status is temporarily unavailable. Please try again later.'
+            : booking?.status === 'awaiting_payment'
+              ? 'Your court time is held for 15 minutes. Upload payment proof to submit your booking request.'
+              : booking?.status === 'pending' && booking.expires_at === null
+                ? 'Your payment proof is awaiting staff review. The court time remains held while it is reviewed.'
+                : booking?.status === 'pending'
+                  ? 'Staff are reviewing your request. Pending requests temporarily hold this time slot for 15 minutes.'
+                  : loading
+                    ? 'We’re checking the latest details for this private booking link.'
+                    : notFound
+                      ? 'No booking matches this link. Check that you opened the complete URL or book a new session.'
+                      : 'Booking status is temporarily unavailable. Please try again later.'
 
   return (
     <main className="booking-shell booking-status-page">
@@ -128,7 +131,7 @@ export function BookingStatus({ token }: { token: string }) {
         <section className="booking-status-card" aria-live="polite">
           <div className={`booking-status-state ${booking ? `is-${booking.status}` : ''}`}>
             {booking && <div className="booking-status-icon" aria-hidden="true">
-              {booking.status === 'pending' || booking.status === 'expired' ? <Clock3 /> : booking.status === 'approved' || booking.status === 'completed' ? <Check /> : <X />}
+              {booking.status === 'awaiting_payment' || booking.status === 'pending' || booking.status === 'expired' ? <Clock3 /> : booking.status === 'approved' || booking.status === 'completed' ? <Check /> : <X />}
             </div>}
             <span className="booking-status-kicker">{booking ? 'REQUEST STATUS' : loading ? 'PLEASE WAIT' : notFound ? 'LINK NOT FOUND' : 'TEMPORARY ISSUE'}</span>
             <h2>{statusHeading}</h2>
