@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { ArrowLeft, ArrowRight, Check, LogIn, LogOut, MapPin } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, ChevronUp, LoaderCircle, LogIn, LogOut, MapPin } from 'lucide-react'
 import { BrandLink } from '@/components/landing/site'
 import { useBookingWizard } from './use-booking-wizard'
 import { ServiceStep } from './service-step'
@@ -33,6 +33,8 @@ export function LiveBookingWizard() {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const summaryTrigger = summaryTriggerRef.current
     const panel = summaryPanelRef.current
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
     const focusables = () => panel?.querySelectorAll<HTMLElement>('button:not(:disabled),a[href]') ?? []
     focusables()[0]?.focus()
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -57,6 +59,7 @@ export function LiveBookingWizard() {
     window.addEventListener('keydown', handleKeyDown)
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
+      document.body.style.overflow = previousOverflow
       const returnTarget = summaryTrigger ?? previousFocus
       window.requestAnimationFrame(() => returnTarget?.focus())
     }
@@ -124,7 +127,7 @@ export function LiveBookingWizard() {
               <>
                 <span className="booking-user-name">{account.name}<small className="booking-role-badge">{account.role_name}</small></span>
                 <button type="button" className="button button-outline booking-logout-desktop" onClick={() => void signOut()}><LogOut aria-hidden="true" /> Log out</button>
-                <button type="button" className="booking-account-chip" aria-expanded={accountMenuOpen} aria-controls="booking-account-menu" onClick={() => setAccountMenuOpen((open) => !open)}>{account.name}<small>{account.role_name}</small></button>
+                <button type="button" className="booking-account-chip" aria-expanded={accountMenuOpen} aria-controls="booking-account-menu" onClick={() => setAccountMenuOpen((open) => !open)}><span className="booking-account-chip-name">{account.name}</span><small>{account.role_name}</small></button>
                 {accountMenuOpen && <div className="booking-account-menu" id="booking-account-menu"><span>{account.name}<small>{account.role_name}</small></span><button type="button" onClick={() => void signOut()}><LogOut aria-hidden="true" /> Log out</button></div>}
               </>
             ) : (
@@ -165,8 +168,8 @@ export function LiveBookingWizard() {
       </div>
 
       {step <= 4 && <div className="booking-mobile-action-bar">
-        <button ref={summaryTriggerRef} type="button" className="booking-mobile-total" onClick={() => setSummaryOpen(true)} aria-label={`View booking summary, total ${total}`} aria-haspopup="dialog"><span>Total</span><strong>{total}</strong></button>
-        <button type="button" className="button button-primary booking-mobile-next" disabled={actionDisabled} onClick={advance}>{actionLabel}<ArrowRight aria-hidden="true" /></button>
+        <button ref={summaryTriggerRef} type="button" className="booking-mobile-total" onClick={() => setSummaryOpen(true)} aria-label={`View booking summary, total ${total}`} aria-haspopup="dialog"><span className="booking-mobile-total-label">Total <ChevronUp aria-hidden="true" /></span><strong>{total}</strong></button>
+        <button type="button" className="button button-primary booking-mobile-next" disabled={actionDisabled} onClick={advance}>{submitting ? <><LoaderCircle className="booking-action-spinner" aria-hidden="true" /> Submitting…</> : <>{actionLabel}<ArrowRight aria-hidden="true" /></>}</button>
       </div>}
       {summaryOpen && <div className="booking-summary-backdrop" role="presentation" onMouseDown={(event) => {
         if (event.target === event.currentTarget) setSummaryOpen(false)

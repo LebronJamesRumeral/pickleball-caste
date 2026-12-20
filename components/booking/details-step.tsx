@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, type KeyboardEvent } from 'react'
-import { ArrowLeft, ArrowRight } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ChevronDown } from 'lucide-react'
 import { PickleballLoader } from '@/components/ui/pickleball-loader'
 import { useBookingWizard } from './use-booking-wizard'
 import { isValidEmail, isValidPhilippineMobile, priceLabel, timeLabel } from './booking-utils'
@@ -77,7 +77,7 @@ export function DetailsStep({ wizard }: { wizard: Wizard }) {
           }} onChange={(event) => setCustomer((current) => ({ ...current, notes: event.target.value }))} placeholder="Add a note for the court team" />
         </label>
         <details className="details-review">
-          <summary><span>Booking review</span><strong>{selectedService ? priceLabel((selectedUnitPrice ?? 0) * durationHours) : ''}</strong></summary>
+          <summary><span>Booking review</span><span className="details-review-summary-meta"><strong>{selectedService ? priceLabel((selectedUnitPrice ?? 0) * durationHours) : ''}</strong><ChevronDown aria-hidden="true" /></span></summary>
           <div className="review-card">
             <div className="review-heading"><span>BOOKING REVIEW</span><strong>{selectedService ? priceLabel((selectedUnitPrice ?? 0) * durationHours) : ''}</strong></div>
             <div className="payment-court"><span>COURT</span><strong>{courtPreference === null ? `Any available (currently Court ${availableCourtFor(selectedHour ?? 6) ?? '—'})` : `Court ${courtPreference}`}</strong></div>
